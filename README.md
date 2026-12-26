@@ -90,17 +90,17 @@ This is the bundled synthetic nine-hour 3D session. Run `foldlens xray` in a pro
 ### On your computer (plugin)
 
 ```
-/plugin install foldlens --marketplace vn230804-a11y/foldlens
+/plugin install foldlens --marketplace noctforge/foldlens
 ```
 
-On older versions: `/plugin marketplace add vn230804-a11y/foldlens`, then `/plugin install foldlens@foldlens`. Afterwards just ask "where did my quota go?".
+On older versions: `/plugin marketplace add noctforge/foldlens`, then `/plugin install foldlens@foldlens`. Afterwards just ask "where did my quota go?".
 
 ### In cloud sessions (drop-in)
 
 Cloud sessions ignore plugins installed on your computer and only load what is committed to the repo. In the repo you work on:
 
 ```bash
-npx --yes github:vn230804-a11y/foldlens init-cloud --claude-md
+npx --yes github:noctforge/foldlens init-cloud --claude-md
 git add .claude .gitignore CLAUDE.md && git commit -m "Add FoldLens hooks" && git push
 ```
 

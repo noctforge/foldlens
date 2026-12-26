@@ -7,7 +7,7 @@
   "bin": { "foldlens": "dist/foldlens.mjs" },
   "files": ["dist", "hooks", "skills", ".claude-plugin", "README.md", "LICENSE", "docs"],
   "engines": { "node": ">=20" },
-  "repository": { "type": "git", "url": "git+https://github.com/vn230804-a11y/foldlens.git" },
+  "repository": { "type": "git", "url": "git+https://github.com/noctforge/foldlens.git" },
   "keywords": ["claude-code", "claude-code-plugin", "hooks", "mcp", "tokens", "rate-limits"],
   "scripts": {
     "build": "tsc --noEmit && node scripts/build.mjs",
