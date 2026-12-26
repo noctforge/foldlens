@@ -90,6 +90,14 @@ test('git-diff: a change of line endings is named, not shown as identical lines'
   const f = fold(text, { command: 'git diff' })!;
   assert.match(f.text, /--- x\.ts\nonly line endings changed/);
   assert.doesNotMatch(f.text, /some_long_name/);
+
+  // A moved line is also the same text on both sides, but at another place, in one hunk or in two (git diff -U0).
+  const filler = ['diff --git a/y.ts b/y.ts', '@@ -1,200 +1,1 @@', ...Array.from({ length: 200 }, (_, i) => `-const removed_long_name_${i} = "${i}";`)];
+  for (const between of [' foo();', '@@ -9,0 +9,1 @@']) {
+    const moved = fold(['diff --git a/x.ts b/x.ts', '@@ -1,3 +1,3 @@', '-alpha();', between, '+alpha();', ...filler].join('\n'), { command: 'git diff' })!;
+    assert.doesNotMatch(moved.text, /only line endings/);
+    assert.match(moved.text, /-alpha\(\);\n(?:@@.*\n)?\+alpha\(\);/);
+  }
 });
 
 test('Windows logs: locations, vendor frames, temp paths and error wording', () => {

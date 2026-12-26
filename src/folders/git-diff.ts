@@ -13,6 +13,25 @@ interface FileDiff {
   del: number;
 }
 
+/** True if every run of changed lines puts back the text it removes. Per run, because a moved line also has the same text on both sides. */
+function sameInPlace(lines: string[]): boolean {
+  let del: string[] = [];
+  let add: string[] = [];
+  const settled = (): boolean => {
+    const same = del.join('\n') === add.join('\n') && del.length === add.length;
+    del = [];
+    add = [];
+    return same;
+  };
+  for (const l of lines) {
+    if (l.startsWith('-')) del.push(l.slice(1));
+    else if (l.startsWith('+')) add.push(l.slice(1));
+    // "\ No newline at end of file" stands inside a run.
+    else if (!l.startsWith('\\') && !settled()) return false;
+  }
+  return settled();
+}
+
 export const gitDiff: Folder = {
   name: 'git-diff',
   detect: ({ lines }: FoldInput): boolean => lines.slice(0, 80).some((l) => l.startsWith('diff --git ')),
@@ -53,8 +72,7 @@ export const gitDiff: Folder = {
       if (budget <= 0) break;
       out.push(`--- ${f.path}`);
       // Carriage returns are gone by now, so both sides would print the same and look like a mistake.
-      const side = (sign: string): string => f.hunks.map((h) => h.lines.filter((l) => l.startsWith(sign)).map((l) => l.slice(1)).join('\n')).join('\n@@\n');
-      if (f.add > 0 && f.add === f.del && side('+') === side('-')) {
+      if (f.add > 0 && f.hunks.every((h) => sameInPlace(h.lines))) {
         out.push('only line endings changed');
         continue;
       }

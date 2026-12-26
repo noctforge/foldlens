@@ -887,6 +887,22 @@ var geometry = {
 var GENERATED = /(?:package-lock\.json|yarn\.lock|pnpm-lock\.yaml|Cargo\.lock|poetry\.lock|uv\.lock|go\.sum|composer\.lock|\.min\.(?:js|css)|\.map|\.snap|\.svg|\.obj|\.gltf|(?:^|\/)(?:dist|build|vendor|generated)\/.*)$/;
 var LINES_PER_FILE = 24;
 var TOTAL_LINES = 160;
+function sameInPlace(lines) {
+  let del = [];
+  let add = [];
+  const settled = () => {
+    const same = del.join("\n") === add.join("\n") && del.length === add.length;
+    del = [];
+    add = [];
+    return same;
+  };
+  for (const l of lines) {
+    if (l.startsWith("-")) del.push(l.slice(1));
+    else if (l.startsWith("+")) add.push(l.slice(1));
+    else if (!l.startsWith("\\") && !settled()) return false;
+  }
+  return settled();
+}
 var gitDiff = {
   name: "git-diff",
   detect: ({ lines }) => lines.slice(0, 80).some((l) => l.startsWith("diff --git ")),
@@ -924,8 +940,7 @@ var gitDiff = {
       if (GENERATED.test(f.path) || f.hunks.length === 0) continue;
       if (budget <= 0) break;
       out.push(`--- ${f.path}`);
-      const side = (sign) => f.hunks.map((h) => h.lines.filter((l) => l.startsWith(sign)).map((l) => l.slice(1)).join("\n")).join("\n@@\n");
-      if (f.add > 0 && f.add === f.del && side("+") === side("-")) {
+      if (f.add > 0 && f.hunks.every((h) => sameInPlace(h.lines))) {
         out.push("only line endings changed");
         continue;
       }
