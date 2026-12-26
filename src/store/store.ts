@@ -6,7 +6,7 @@
 import { appendFileSync, closeSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { redact } from '../core/redact.ts';
-import { byteLen } from '../core/text.ts';
+import { byteLen, shortHash } from '../core/text.ts';
 import { archiveId, isArchiveId, safeSessionId, storeDir } from './paths.ts';
 
 export interface ToolEvent {
@@ -50,6 +50,38 @@ export interface ArchiveMeta {
   folder: string;
   s: string;
 }
+
+/** One approach that keeps failing. `errorHash` is empty for entries added by hand without an error. */
+export interface DeadEnd {
+  signature: string;
+  errorHash: string;
+  attempts: number;
+  shortNote: string;
+  /** Tool calls counted from the start of the session that saw them, as in the journal. */
+  firstTurn: number;
+  lastTurn: number;
+  firstSeen: number;
+  lastSeen: number;
+  /** Session of the latest attempt. */
+  session: string;
+  /** Machine-shaped error class such as TypeError. */
+  ec?: string;
+  /** When the same command later succeeded. A fixed entry is history, not a warning. */
+  fixed?: number;
+}
+
+const isDeadEnd = (v: unknown): v is DeadEnd => {
+  if (typeof v !== 'object' || v === null) return false;
+  const d = v as Record<string, unknown>;
+  return (
+    ['signature', 'errorHash', 'shortNote', 'session'].every((k) => typeof d[k] === 'string') &&
+    ['attempts', 'firstTurn', 'lastTurn', 'firstSeen', 'lastSeen'].every((k) => typeof d[k] === 'number' && Number.isFinite(d[k])) &&
+    (d['ec'] === undefined || typeof d['ec'] === 'string') &&
+    (d['fixed'] === undefined || typeof d['fixed'] === 'number') &&
+    d['signature'] !== '' &&
+    /^(?:[a-f0-9]{12})?$/.test(d['errorHash'] as string)
+  );
+};
 
 export function readTail(path: string, maxBytes: number): string {
   let fd: number;
@@ -210,6 +242,67 @@ export class Store {
     if (s !== undefined) this.appendGuard({ e: 'expand', t: Date.now(), id, s });
   }
 
+  /** Tool calls journaled so far, beyond the tail that events() reads. */
+  toolCount(sessionId: string): number {
+    return this.events(sessionId, 16 << 20).filter((e) => e.e === 'tool').length;
+  }
+
+  // --- dead ends ----------------------------------------------------------------------------
+
+  /**
+   * One small file per (signature, error), replaced atomically. Unlike a journal it cannot be
+   * flooded by one loop, and two racing hooks can at worst lose one count.
+   */
+  putDeadEnd(d: DeadEnd): void {
+    this.ensure('dead_ends');
+    const name = `${shortHash(d.signature)}-${d.errorHash || 'any'}.json`;
+    const tmp = this.path('dead_ends', `.${name}.${process.pid}.tmp`);
+    writeFileSync(tmp, JSON.stringify(d, (_k, v: unknown) => (typeof v === 'string' ? redact(v) : v)), { mode: 0o600, flag: 'wx' });
+    renameSync(tmp, this.path('dead_ends', name));
+  }
+
+  /** Newest first. With a signature, only that command's entries are opened. */
+  deadEnds(signature?: string): DeadEnd[] {
+    let names: string[];
+    try {
+      names = readdirSync(this.path('dead_ends'));
+    } catch {
+      return [];
+    }
+    const prefix = signature === undefined ? '' : `${shortHash(signature)}-`;
+    return names
+      .filter((n) => /^[a-f0-9]{12}-(?:any|[a-f0-9]{12})\.json$/.test(n) && n.startsWith(prefix))
+      .flatMap((n) => {
+        try {
+          const file = this.path('dead_ends', n);
+          if (!lstatSync(file).isFile()) return [];
+          const d: unknown = JSON.parse(readFileSync(file, 'utf8'));
+          return isDeadEnd(d) ? [d] : [];
+        } catch {
+          return [];
+        }
+      })
+      .sort((a, b) => b.lastSeen - a.lastSeen);
+  }
+
+  // --- handoff ------------------------------------------------------------------------------
+
+  /** What was stated explicitly for the handoff, so that a refresh does not lose it. */
+  readHandoff(): unknown {
+    try {
+      return JSON.parse(readFileSync(this.path('handoff.json'), 'utf8'));
+    } catch {
+      return null;
+    }
+  }
+
+  writeHandoff(state: object): void {
+    this.ensure();
+    const tmp = this.path(`.handoff.${process.pid}.tmp`);
+    writeFileSync(tmp, JSON.stringify(state, (_k, v: unknown) => (typeof v === 'string' ? redact(v) : v)), { mode: 0o600 });
+    renameSync(tmp, this.path('handoff.json'));
+  }
+
   // --- checkpoints --------------------------------------------------------------------------
 
   writeCheckpoint(sessionId: string, markdown: string): void {
@@ -253,7 +346,7 @@ export class Store {
 
   // --- retention ----------------------------------------------------------------------------
 
-  /** Deletes archives and session journals older than the cutoff. Returns the number removed. */
+  /** Deletes archives, session journals and dead ends older than the cutoff. Returns the number removed. */
   prune(olderThanDays: number): number {
     const cutoff = Date.now() - olderThanDays * 86_400_000;
     let removed = 0;
@@ -266,6 +359,11 @@ export class Store {
       if (s.mtime >= cutoff) continue;
       rmSync(s.path, { force: true });
       rmSync(s.path.replace(/\.jsonl$/, '.alerts'), { force: true });
+      removed++;
+    }
+    for (const d of this.deadEnds()) {
+      if (d.lastSeen >= cutoff) continue;
+      rmSync(this.path('dead_ends', `${shortHash(d.signature)}-${d.errorHash || 'any'}.json`), { force: true });
       removed++;
     }
     if (removed > 0) this.dropIndex();

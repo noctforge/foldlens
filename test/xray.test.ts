@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { runLoop, runScenarios } from '../src/bench/bench.ts';
+import { ASSUMPTIONS, renderBench, runBatchScenario, runLoop, runScenarios, totalOf } from '../src/bench/bench.ts';
 import { objMesh, overnightTranscript } from '../src/bench/fixtures.ts';
 import type { TranscriptLine } from '../src/core/transcript.ts';
 import { parseJsonl } from '../src/store/store.ts';
@@ -118,6 +118,16 @@ test('bad inputs give a clear error or are skipped', (t) => {
   assert.throws(() => loadSession(junk, p.dir, p.store), /no assistant turns/);
   writeFileSync(junk, `garbage\n${transcript(3, {}).map((l) => JSON.stringify(l)).join('\n')}\n{"torn":`);
   assert.equal(loadSession(junk, p.dir, p.store).contexts[0]!.turns, 3);
+});
+
+test('bench: one batch against twelve turns, with the arithmetic stated', async () => {
+  const b = await runBatchScenario();
+  assert.deepEqual([b.steps, b.sequential.turns, b.batch.turns], [12, 12, 1]);
+  assert.ok(b.sequential.outputTokens >= 12 * ASSUMPTIONS.highTurnOutputTokens);
+  assert.equal(b.batch.outputUnits, b.batch.outputTokens * 100);
+  assert.ok(b.batch.resultTokens > b.sequential.resultTokens * 0.7, 'the batch returns the same content, not less of it');
+  assert.ok(totalOf(b.batch) < totalOf(b.sequential) * 0.3);
+  assert.match(renderBench(runScenarios(cfg()), runLoop(), cfg(), b), /A model, not a measurement/);
 });
 
 test('bench: control is untouched, problems stay visible, loop alerts once', () => {

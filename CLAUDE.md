@@ -19,13 +19,17 @@ Hooks, CLI and MCP server for Claude Code that show where quota went and keep no
 7. **Never fold source code** or explicit line ranges.
 8. **Only `node:` imports in `src/`, no network code.** The build and a test enforce this.
 
+9. **Never suggest or configure a smaller model or a lower effort.** Save turns instead.
+
 ## Layout
 
 - `src/hooks/adapter.ts`: the only file that knows Claude Code's hook JSON. `handlers.ts` holds the logic.
 - `src/folders/`: one file per format, `index.ts` picks, gates and archives, `guard.ts` is the anti-retry guard.
 - `src/store/`: files and JSONL are the source of truth; SQLite FTS5 is a disposable search index.
 - `src/watchdog/`: pure function over the session journal.
-- `src/xray/`: `model.ts` parses, `analyze.ts` does the maths, `render.ts` prints (46 columns).
+- `src/xray/`: `model.ts` parses, `analyze.ts` does the maths, `render.ts` prints (46 columns). `turns.ts` is the turn audit behind `--turns`.
+- `src/batch/`: many look-ups in one call. `spec.ts` validates, `files.ts` confines paths, `index.ts` runs and caps.
+- `src/ledger/`: dead ends across sessions. `src/handoff/`: `.foldlens/STATE.md`.
 - `src/core/native.ts`: what Claude Code already truncates. Re-measure when it changes; savings are counted against it.
 
 Design reasons and measured Claude Code behaviour: `docs/DECISIONS.md`.

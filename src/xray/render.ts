@@ -12,9 +12,9 @@ const NAMES: Record<string, string> = {
   other_tools: 'Other tools',
 };
 
-const pct = (x: number): string => `${x > 0 && x < 0.01 ? '<1' : Math.round(x * 100)}%`;
+export const pct = (x: number): string => `${x > 0 && x < 0.01 ? '<1' : Math.round(x * 100)}%`;
 const isRepeat = (c: string): string => (c === 'compounding_rereads' || c === 'retry_loops' ? 'again: ' : '');
-const label = (s: string, max: number): string => {
+export const label = (s: string, max: number): string => {
   const clean = sanitizeInline(s, 400);
   if (clean.length <= max) return clean;
   // Paths are recognised by their end, commands by their start.
@@ -31,7 +31,7 @@ const clock = (r: Report, ts: number | undefined): string => {
   return `+${Math.floor(min / 60)}h${String(min % 60).padStart(2, '0')}`;
 };
 
-function wrap(text: string, width: number, indent: string): string {
+export function wrap(text: string, width: number, indent: string): string {
   const out: string[] = [];
   let line = '';
   for (const word of text.split(' ')) {

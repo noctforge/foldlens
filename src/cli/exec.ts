@@ -11,13 +11,17 @@ export interface ExecResult {
   text: string;
 }
 
-/**
- * Runs an argument vector without a shell and folds what it prints. Unlike a hook, this also works
- * for failing commands, whose output Claude Code cuts at 10KB and does not let hooks replace.
- */
-export async function execFolded(opts: { cmd: string; args: string[]; cwd: string; timeoutMs: number; cfg: Config; store: Store; recall: (id: string) => string }): Promise<ExecResult> {
-  const { cmd, args, cwd, timeoutMs, cfg, store, recall } = opts;
-  const { code, output, note } = await new Promise<{ code: number; output: string; note: string }>((resolve) => {
+export interface Captured {
+  code: number;
+  output: string;
+  /** Why the run ended early, if it did. */
+  note: string;
+}
+
+/** Starts an argument vector without a shell. Never rejects: a program that cannot start is code 127. */
+export function capture(opts: { cmd: string; args: string[]; cwd: string; timeoutMs: number; maxBytes: number }): Promise<Captured> {
+  const { cmd, args, cwd, timeoutMs, maxBytes } = opts;
+  return new Promise((resolve) => {
     const chunks: Buffer[] = [];
     let size = 0;
     let note = '';
@@ -37,11 +41,11 @@ export async function execFolded(opts: { cmd: string; args: string[]; cwd: strin
       kill();
     }, timeoutMs);
     const onData = (b: Buffer): void => {
-      if (size >= cfg.maxInputBytes) return;
-      chunks.push(b.subarray(0, cfg.maxInputBytes - size));
+      if (size >= maxBytes) return;
+      chunks.push(b.subarray(0, maxBytes - size));
       size += b.length;
-      if (size >= cfg.maxInputBytes) {
-        note = `[output capped at ${cfg.maxInputBytes} bytes; command stopped]`;
+      if (size >= maxBytes) {
+        note = `[output capped at ${maxBytes} bytes; command stopped]`;
         kill();
       }
     };
@@ -56,6 +60,15 @@ export async function execFolded(opts: { cmd: string; args: string[]; cwd: strin
       resolve({ code: c ?? (signal ? 137 : 1), output: Buffer.concat(chunks).toString('utf8'), note });
     });
   });
+}
+
+/**
+ * Runs an argument vector without a shell and folds what it prints. Unlike a hook, this also works
+ * for failing commands, whose output Claude Code cuts at 10KB and does not let hooks replace.
+ */
+export async function execFolded(opts: { cmd: string; args: string[]; cwd: string; timeoutMs: number; cfg: Config; store: Store; recall: (id: string) => string }): Promise<ExecResult> {
+  const { cmd, args, cwd, timeoutMs, cfg, store, recall } = opts;
+  const { code, output, note } = await capture({ cmd, args, cwd, timeoutMs, maxBytes: cfg.maxInputBytes });
 
   const command = redact([cmd, ...args].join(' '));
   const signature = commandSignature(command);

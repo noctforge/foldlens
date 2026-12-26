@@ -7,7 +7,7 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { before, test, type TestContext } from 'node:test';
 import { failingOutput, objMesh, testRun } from '../src/bench/fixtures.ts';
-import { CLAUDE_MD_SNIPPET, mergeClaudeMd, mergeSettings } from '../src/cli/init-cloud.ts';
+import { CLAUDE_MD_SNIPPET, HIGH_MODE_SNIPPET, mergeClaudeMd, mergeHighMode, mergeSettings, PROBE_AGENT, PROBE_FILE } from '../src/cli/init-cloud.ts';
 import { TOOLS } from '../src/mcp/server.ts';
 import { tempDir } from './helpers.ts';
 
@@ -117,6 +117,84 @@ test('init-cloud --claude-md: uses .claude/CLAUDE.md if that is what the project
   assert.ok(readFileSync(join(s.repo, '.claude/CLAUDE.md'), 'utf8').startsWith('rules\n\n<!-- foldlens:start -->'));
 });
 
+test('init-cloud --high-mode: composable, idempotent in any order, and its batch example runs', (t) => {
+  const s = sandbox(t, { CLAUDE_CODE_REMOTE: 'true' });
+  const file = join(s.repo, 'CLAUDE.md');
+  writeFileSync(file, '# Mine\n');
+  writeFileSync(join(s.repo, 'README.md'), 'Usage: x\n');
+  writeFileSync(join(s.repo, 'package.json'), '{}\n');
+  assert.match(s.run(['init-cloud', '--high-mode', '--dry-run']).stdout, /merge {2}CLAUDE\.md \(fewer turns/);
+  assert.equal(readFileSync(file, 'utf8'), '# Mine\n');
+
+  assert.equal(s.run(['init-cloud', '--high-mode']).status, 0);
+  const high = readFileSync(file, 'utf8');
+  assert.equal(high, `# Mine\n\n${HIGH_MODE_SNIPPET}\n`);
+  assert.match(s.run(['init-cloud', '--high-mode']).stdout, /keep {3}CLAUDE\.md/);
+  assert.equal(readFileSync(file, 'utf8'), high);
+  assert.equal(s.run(['init-cloud', '--claude-md']).status, 0);
+  const both = readFileSync(file, 'utf8');
+  assert.equal(both, `${high}\n${CLAUDE_MD_SNIPPET}\n`, 'the other flag leaves this block alone');
+  for (const flags of [['--claude-md', '--high-mode'], ['--high-mode'], ['--claude-md'], []]) s.run(['init-cloud', ...flags]);
+  assert.equal(readFileSync(file, 'utf8'), both);
+  assert.equal(mergeHighMode(both.replace('**Batch first.**', 'Old text.')), both, 'an older block is refreshed in place');
+  assert.throws(() => mergeHighMode('<!-- foldlens-high:end -->'), /damaged/);
+
+  // It must keep the session where the user wants it, and stay small: every turn carries it.
+  assert.match(HIGH_MODE_SNIPPET, /never lower the model or the effort/);
+  assert.doesNotMatch(HIGH_MODE_SNIPPET, /sonnet|haiku|effort (?:low|medium)/i);
+  assert.ok(Buffer.byteLength(HIGH_MODE_SNIPPET) < 2200);
+  const settings = readFileSync(join(s.repo, '.claude/settings.json'), 'utf8');
+  assert.doesNotMatch(settings, /model|effort/i, 'no model or effort is configured');
+
+  // The example as written, by a real shell, from the committed copy alone.
+  const script = /```bash\n([\s\S]+?)\n```/.exec(high)![1]!;
+  spawnSync('git', ['init', '-q'], { cwd: s.repo });
+  const r = spawnSync('bash', ['-c', script], { cwd: s.repo, env: s.env, encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /^\[FoldLens batch\] 5 steps, 0 failed\n/);
+  assert.match(r.stdout, /1\*\tUsage: x/);
+});
+
+test('init-cloud --probe: documented frontmatter only, and a user file is not replaced', (t) => {
+  const s = sandbox(t);
+  assert.equal(s.run(['init-cloud']).status, 0);
+  assert.equal(existsSync(join(s.repo, PROBE_FILE)), false, 'opt-in');
+  assert.match(s.run(['init-cloud', '--probe']).stdout, /write {2}\.claude\/agents\/fl-probe\.md/);
+  assert.equal(readFileSync(join(s.repo, PROBE_FILE), 'utf8'), PROBE_AGENT);
+  assert.match(s.run(['init-cloud', '--probe']).stdout, /keep {3}\.claude\/agents/);
+  const front = PROBE_AGENT.split('---')[1]!.trim().split('\n').map((l) => l.slice(0, l.indexOf(':')));
+  assert.deepEqual(front, ['name', 'description', 'tools', 'model', 'omitClaudeMd']);
+  assert.match(PROBE_AGENT, /^model: inherit$/m);
+  writeFileSync(join(s.repo, PROBE_FILE), 'mine');
+  assert.match(s.run(['init-cloud', '--probe']).stdout, /WARNING: .*left alone/);
+  assert.equal(readFileSync(join(s.repo, PROBE_FILE), 'utf8'), 'mine');
+});
+
+test('batch, ledger and handoff work from the bare bundle', (t) => {
+  const s = sandbox(t, { CLAUDE_CODE_REMOTE: 'true' });
+  writeFileSync(join(s.repo, 'a.txt'), 'one\ntwo\n');
+  const spec = JSON.stringify([{ type: 'read_slice', path: 'a.txt' }, { type: 'read_slice', path: '../foldlens.mjs' }, { type: 'exec', argv: [process.execPath, '-e', 'process.exit(4)'] }]);
+  const r = s.run(['batch'], spec);
+  assert.deepEqual([r.status, r.stderr], [0, '']);
+  assert.match(r.stdout, /3 steps, 2 failed \| see #3 err [a-f0-9]{12} [\s\S]*2\ttwo[\s\S]*outside the allowed root[\s\S]*exit 4/);
+  writeFileSync(join(s.dir, 'spec.json'), spec);
+  assert.match(s.run(['batch', join(s.dir, 'spec.json')]).stdout, /3 steps/);
+  assert.match(s.run(['batch', '--root', s.dir, '-'], '[{"type":"stat_summary","paths":["repo/a.txt"]}]').stdout, /2 lines, 8 bytes/);
+  const bad = s.run(['batch'], '{"steps":');
+  assert.equal(bad.status, 1);
+  assert.match(bad.stderr, /not valid JSON[\s\S]*Example/);
+
+  assert.match(s.run(['ledger', 'list']).stdout, /no dead ends/);
+  assert.match(s.run(['ledger', 'add', '--note', 'uses the wrong uniform', '--', 'node', 'render.mjs', '--frame', '7']).stdout, /recorded/);
+  assert.match(s.run(['ledger', 'check', '--', 'node render.mjs --frame 9']).stdout, /^DEAD END[\s\S]*wrong uniform/);
+  assert.match(s.run(['ledger', 'nope']).stderr, /usage/);
+  const h = s.run(['handoff', '--goal', 'Ship', '--verified', 'a', '--verified', 'b', '--next', 'c']);
+  assert.equal(h.status, 0, h.stderr);
+  const state = readFileSync(join(s.repo, '.foldlens/STATE.md'), 'utf8');
+  assert.ok(Buffer.byteLength(state) <= 2048);
+  assert.match(state, /- Ship\n[\s\S]*- b\n- a\n[\s\S]*wrong uniform[\s\S]*- c\n/);
+});
+
 test('init-cloud: refuses broken settings and symlinks, changes nothing', (t) => {
   const s = sandbox(t);
   mkdirSync(join(s.repo, '.claude'));
@@ -207,6 +285,9 @@ test('CLI: xray sample and fixture, bench, purge, help, unknown command', (t) =>
   const fixture = fileURLToPath(new URL('../fixtures/overnight-3d-session.jsonl', import.meta.url));
   assert.equal(JSON.parse(s.run(['xray', fixture, '--json']).stdout).source, 'transcript');
   assert.match(s.run(['xray']).stderr, /no session found/);
+  assert.match(s.run(['xray', '--turns', '--sample']).stdout, /SEQUENTIAL CHAINS/);
+  assert.match(s.run(['xray', '--turns', '--md', fixture]).stdout, /## Dead-end repeats/);
+  assert.equal(JSON.parse(s.run(['xray', '--turns', '--json', fixture]).stdout).weights.output, 100);
   assert.match(s.run(['bench']).stdout, /\| Control: 2KB output \(hook\) \| 2\.0KB \| 2\.0KB \| 2\.0KB \| 0% \|/);
   s.run(['hook'], bashEvent(s.repo, objMesh()));
   assert.match(s.run(['purge', '--dry-run']).stdout, /would delete 1 archives/);

@@ -44,7 +44,7 @@ function extractConstraints(messages: string[]): string[] {
   return found.length <= 9 ? found : [...found.slice(0, 5), ...found.slice(-4)];
 }
 
-function latestTodos(lines: TranscriptLine[]): string[] {
+export function latestTodos(lines: TranscriptLine[]): string[] {
   for (const l of lines.toReversed()) {
     for (const b of blocksOf(l)) {
       if (b.type !== 'tool_use' || b.name !== 'TodoWrite' || !Array.isArray(b.input?.['todos'])) continue;

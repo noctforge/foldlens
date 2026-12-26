@@ -38,5 +38,11 @@ jobs:
           mkdir -p "$RUNNER_TEMP/bare" && cp dist/foldlens.mjs "$RUNNER_TEMP/bare/" && cd "$RUNNER_TEMP/bare"
           node foldlens.mjs doctor
           node foldlens.mjs xray --sample
-          node foldlens.mjs init-cloud
+          node foldlens.mjs xray --sample --turns
+          node foldlens.mjs init-cloud --claude-md --high-mode --probe
           test -f .claude/hooks/foldlens/foldlens.mjs
+          echo '[{"type":"read_slice","path":"CLAUDE.md","match":"batch"},{"type":"exec","argv":["node","--version"]}]' | node .claude/hooks/foldlens/foldlens.mjs batch | tee batch.txt
+          grep -q '2 steps, 0 failed' batch.txt
+          node .claude/hooks/foldlens/foldlens.mjs ledger add --note why -- make render
+          node .claude/hooks/foldlens/foldlens.mjs handoff --goal ship
+          test "$(wc -c < .foldlens/STATE.md)" -le 2048
