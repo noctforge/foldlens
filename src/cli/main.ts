@@ -17,13 +17,14 @@ import { findTranscript, loadSession, parseTranscript } from '../xray/model.ts';
 import { renderMarkdown, renderText, toJson } from '../xray/render.ts';
 import { doctor } from './doctor.ts';
 import { execFolded } from './exec.ts';
-import { initCloud } from './init-cloud.ts';
+import { CLAUDE_MD_SNIPPET, initCloud } from './init-cloud.ts';
 import { readArchive, searchArchives } from './recall.ts';
 
 const HELP = `FoldLens ${VERSION}: quota X-Ray, output folding and loop breaker for Claude Code
 
   foldlens xray [path] [--json|--md] [--sample]   where the quota went
-  foldlens init-cloud [--dry-run]                 add the hooks to this repo for cloud sessions
+  foldlens init-cloud [--claude-md] [--dry-run]   add the hooks to this repo for cloud sessions;
+                                                  --claude-md also tells Claude when to use exec
   foldlens doctor                                 check Node, search, hook latency, config
   foldlens bench                                  offline benchmark
   foldlens purge [--older-than DAYS] [--dry-run]  delete this project's archive
@@ -60,14 +61,15 @@ async function main(argv: string[]): Promise<number> {
       return 0;
     }
     case 'init-cloud': {
-      const { values } = parseArgs({ args: rest, options: { 'dry-run': { type: 'boolean' } } });
+      const { values } = parseArgs({ args: rest, options: { 'dry-run': { type: 'boolean' }, 'claude-md': { type: 'boolean' } } });
       const bundle = bundlePath();
       if (!bundle) throw new Error('dist/foldlens.mjs is missing: run "npm run build" first');
-      const plan = initCloud(projectDir, readFileSync(bundle), values['dry-run'] === true);
+      const plan = initCloud(projectDir, readFileSync(bundle), { dryRun: values['dry-run'] === true, claudeMd: values['claude-md'] === true });
       print(`${values['dry-run'] ? 'Dry run, nothing written' : 'Done'} in ${projectDir}`);
       for (const a of plan.actions) print(`  ${a}`);
       for (const w of plan.warnings) print(`  WARNING: ${w}`);
-      if (!values['dry-run']) print('\nNext: git add .claude .gitignore && git commit -m "Add FoldLens hooks" && git push\nNew cloud sessions on this repo then load the hooks on their own.');
+      if (!values['claude-md']) print(`\nOptional: add this to CLAUDE.md so that Claude uses exec for heavy commands (or run again with --claude-md):\n\n${CLAUDE_MD_SNIPPET}`);
+      if (!values['dry-run']) print(`\nNext: git add ${plan.files.join(' ')} && git commit -m "Add FoldLens hooks" && git push\nNew cloud sessions on this repo then load the hooks on their own.`);
       return 0;
     }
     case 'doctor': {

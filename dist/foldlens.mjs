@@ -2921,9 +2921,34 @@ var isIgnored = (root, rel) => {
     return false;
   }
 };
-function initCloud(root, bundle, dryRun) {
+var BLOCK_START = "<!-- foldlens:start -->";
+var BLOCK_END = "<!-- foldlens:end -->";
+var CLAUDE_MD_SNIPPET = `${BLOCK_START}
+## Noisy commands
+
+Run heavy commands (tests, builds, headless renders) through FoldLens:
+
+    node ${DROPIN_FILE} exec -- npm test
+
+- It keeps every error, folds the noise and returns the command's exit code.
+- No shell is involved: for pipes or \`&&\` use \`exec -- bash -c "..."\`. The limit is 10 minutes; for longer runs use \`exec --timeout 3600 -- ...\` as a background command.
+- If a result starts with \`[FoldLens fl_...]\`, get missing details with the \`read\` command shown there. Do not run the command again.
+${BLOCK_END}`;
+function mergeClaudeMd(current) {
+  const start = current.indexOf(BLOCK_START);
+  const end = current.indexOf(BLOCK_END, start);
+  if (start >= 0 && end >= 0) return current.slice(0, start) + CLAUDE_MD_SNIPPET + current.slice(end + BLOCK_END.length);
+  if (current.includes(BLOCK_START) || current.includes(BLOCK_END)) throw new Error("CLAUDE.md has a damaged foldlens block; remove it first (nothing was changed)");
+  return `${current.trim() === "" ? "" : `${current}${current.endsWith("\n") ? "" : "\n"}
+`}${CLAUDE_MD_SNIPPET}
+`;
+}
+function initCloud(root, bundle, opts) {
+  const { dryRun, claudeMd = false } = opts;
   const settingsRel = ".claude/settings.json";
   for (const rel of [DROPIN_FILE, settingsRel, ".gitignore"]) assertPlain(root, rel);
+  const memoryRel = !existsSync6(join9(root, "CLAUDE.md")) && existsSync6(join9(root, ".claude/CLAUDE.md")) ? ".claude/CLAUDE.md" : "CLAUDE.md";
+  if (claudeMd) assertPlain(root, memoryRel);
   const settingsPath = join9(root, settingsRel);
   let before = "";
   let current = {};
@@ -2942,10 +2967,14 @@ function initCloud(root, bundle, dryRun) {
   const ignorePath = join9(root, ".gitignore");
   const ignore = existsSync6(ignorePath) ? readFileSync7(ignorePath, "utf8") : "";
   const hasIgnore = ignore.split(/\r?\n/).some((l) => /^\/?\.foldlens\/?$/.test(l.trim()));
+  const memoryPath = join9(root, memoryRel);
+  const memory = claudeMd && existsSync6(memoryPath) ? readFileSync7(memoryPath, "utf8") : "";
+  const newMemory = claudeMd ? mergeClaudeMd(memory) : "";
   const actions = [
     `${sameBundle ? "keep  " : "write "} ${DROPIN_FILE} (${(bundle.length / 1024).toFixed(0)}KB, no dependencies)`,
     `${after === before ? "keep  " : before ? "merge " : "create"} ${settingsRel}`,
-    `${hasIgnore ? "keep  " : "append"} .gitignore (.foldlens/)`
+    `${hasIgnore ? "keep  " : "append"} .gitignore (.foldlens/)`,
+    ...claudeMd ? [`${newMemory === memory ? "keep  " : memory ? "merge " : "create"} ${memoryRel} (when to use exec)`] : []
   ];
   if (!dryRun) {
     if (!sameBundle) {
@@ -2955,16 +2984,18 @@ function initCloud(root, bundle, dryRun) {
     if (after !== before) writeAtomic(settingsPath, after);
     if (!hasIgnore) writeAtomic(ignorePath, `${ignore}${ignore && !ignore.endsWith("\n") ? "\n" : ""}.foldlens/
 `);
+    if (claudeMd && newMemory !== memory) writeAtomic(memoryPath, newMemory);
   }
-  const warnings = [DROPIN_FILE, settingsRel].filter((rel) => isIgnored(root, rel)).map((rel) => `${rel} is ignored by git, so cloud sessions will not get it: commit it with "git add -f"`);
-  return { actions, warnings };
+  const warnings = [DROPIN_FILE, settingsRel, ...claudeMd ? [memoryRel] : []].filter((rel) => isIgnored(root, rel)).map((rel) => `${rel} is ignored by git, so cloud sessions will not get it: commit it with "git add -f"`);
+  return { actions, warnings, files: [".claude", ".gitignore", ...claudeMd && memoryRel === "CLAUDE.md" ? [memoryRel] : []] };
 }
 
 // src/cli/main.ts
 var HELP = `FoldLens ${VERSION}: quota X-Ray, output folding and loop breaker for Claude Code
 
   foldlens xray [path] [--json|--md] [--sample]   where the quota went
-  foldlens init-cloud [--dry-run]                 add the hooks to this repo for cloud sessions
+  foldlens init-cloud [--claude-md] [--dry-run]   add the hooks to this repo for cloud sessions;
+                                                  --claude-md also tells Claude when to use exec
   foldlens doctor                                 check Node, search, hook latency, config
   foldlens bench                                  offline benchmark
   foldlens purge [--older-than DAYS] [--dry-run]  delete this project's archive
@@ -2997,14 +3028,20 @@ async function main(argv2) {
       return 0;
     }
     case "init-cloud": {
-      const { values } = parseArgs({ args: rest, options: { "dry-run": { type: "boolean" } } });
+      const { values } = parseArgs({ args: rest, options: { "dry-run": { type: "boolean" }, "claude-md": { type: "boolean" } } });
       const bundle = bundlePath();
       if (!bundle) throw new Error('dist/foldlens.mjs is missing: run "npm run build" first');
-      const plan = initCloud(projectDir, readFileSync8(bundle), values["dry-run"] === true);
+      const plan = initCloud(projectDir, readFileSync8(bundle), { dryRun: values["dry-run"] === true, claudeMd: values["claude-md"] === true });
       print(`${values["dry-run"] ? "Dry run, nothing written" : "Done"} in ${projectDir}`);
       for (const a of plan.actions) print(`  ${a}`);
       for (const w of plan.warnings) print(`  WARNING: ${w}`);
-      if (!values["dry-run"]) print('\nNext: git add .claude .gitignore && git commit -m "Add FoldLens hooks" && git push\nNew cloud sessions on this repo then load the hooks on their own.');
+      if (!values["claude-md"]) print(`
+Optional: add this to CLAUDE.md so that Claude uses exec for heavy commands (or run again with --claude-md):
+
+${CLAUDE_MD_SNIPPET}`);
+      if (!values["dry-run"]) print(`
+Next: git add ${plan.files.join(" ")} && git commit -m "Add FoldLens hooks" && git push
+New cloud sessions on this repo then load the hooks on their own.`);
       return 0;
     }
     case "doctor": {
