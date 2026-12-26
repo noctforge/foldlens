@@ -91,17 +91,17 @@ This is the bundled synthetic nine-hour 3D session. Run `foldlens xray` in a pro
 ### On your computer (plugin)
 
 ```
-/plugin install foldlens --marketplace vn230804-a11y/foldlens
+/plugin install foldlens --marketplace noctforge/foldlens
 ```
 
-On older versions: `/plugin marketplace add vn230804-a11y/foldlens`, then `/plugin install foldlens@foldlens`. Afterwards just ask "where did my quota go?".
+On older versions: `/plugin marketplace add noctforge/foldlens`, then `/plugin install foldlens@foldlens`. Afterwards just ask "where did my quota go?".
 
 ### In cloud sessions (drop-in)
 
 Cloud sessions ignore plugins installed on your computer and only load what is committed to the repo. In the repo you work on:
 
 ```bash
-npx --yes github:vn230804-a11y/foldlens init-cloud --claude-md
+npx --yes github:noctforge/foldlens init-cloud --claude-md
 git add .claude .gitignore CLAUDE.md && git commit -m "Add FoldLens hooks" && git push
 ```
 
@@ -114,7 +114,7 @@ In the morning, ask in the same session: *run `node .claude/hooks/foldlens/foldl
 At effort `high`, shrinking tool output is not enough. By public API prices, one output or thinking token weighs as much as 100 tokens re-read from cache, and every extra turn pays for both. So v0.2 saves turns and leaves model and effort alone: nothing here lowers or configures either.
 
 ```bash
-npx --yes github:vn230804-a11y/foldlens init-cloud --claude-md --high-mode --probe
+npx --yes github:noctforge/foldlens init-cloud --claude-md --high-mode --probe
 ```
 
 - **`--high-mode`** adds a short block to `CLAUDE.md`: batch first, write a numeric verifier before iterating, check dead ends, hand off cleanly, no redundant re-runs.

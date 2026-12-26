@@ -3,8 +3,8 @@
   "version": "0.2.0",
   "description": "Shows where your Claude Code quota went, folds noisy output once on first sight, and gently breaks overnight retry loops. Local and deterministic, no telemetry.",
   "author": { "name": "FoldLens contributors" },
-  "homepage": "https://github.com/vn230804-a11y/foldlens",
-  "repository": "https://github.com/vn230804-a11y/foldlens",
+  "homepage": "https://github.com/noctforge/foldlens",
+  "repository": "https://github.com/noctforge/foldlens",
   "license": "MIT",
   "keywords": ["tokens", "rate-limits", "hooks", "mcp", "context"],
   "mcpServers": {
