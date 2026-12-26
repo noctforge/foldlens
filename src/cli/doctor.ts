@@ -78,6 +78,7 @@ export async function doctor(projectDir: string, bundlePath: string | null): Pro
   if (existsSync(dropIn) && wired) {
     const version = /FoldLens ([\w.-]+) \|/.exec(readFileSync(dropIn, 'utf8').slice(0, 300))?.[1];
     add(version === VERSION ? 'ok' : 'warn', 'Cloud drop-in', version === VERSION ? `installed (${VERSION})` : `version ${version ?? '?'} differs from ${VERSION}: run init-cloud again`);
+    if (!settings.includes('PowerShell')) add('warn', 'PowerShell', 'the hooks do not cover the PowerShell tool, the usual shell on Windows: run init-cloud again');
   } else if (existsSync(dropIn) !== wired) add('fail', 'Cloud drop-in', wired ? `settings.json points to ${DROPIN_FILE}, which is missing` : `${DROPIN_FILE} exists but settings.json does not use it: run init-cloud`);
   else add('ok', 'Cloud drop-in', 'not installed in this repo (optional: foldlens init-cloud)');
   return checks;

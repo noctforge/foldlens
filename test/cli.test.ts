@@ -86,6 +86,22 @@ test('init-cloud: dry run writes nothing; real run installs a working zero-depen
   assert.equal(s.run(['hook'], bashEvent(s.repo, objMesh())).stdout, '');
 });
 
+test('drop-in: a recall hint works from a subfolder and from a worktree, where no project folder is set', (t) => {
+  const s = sandbox(t, { CLAUDE_CODE_REMOTE: 'true' });
+  assert.equal(s.run(['init-cloud']).status, 0);
+  const dropIn = join(s.repo, '.claude/hooks/foldlens/foldlens.mjs');
+  const { CLAUDE_PROJECT_DIR: _, ...env } = s.env;
+  for (const sub of ['src', '.claude/worktrees/x']) {
+    const cwd = join(s.repo, sub);
+    mkdirSync(cwd, { recursive: true });
+    const hook = spawnSync(process.execPath, [dropIn, 'hook'], { cwd, env: s.env, input: bashEvent(cwd, objMesh()), encoding: 'utf8' });
+    const hint = /Full text: node '?([^\s']+)'? read (fl_[a-f0-9]{12}) /.exec(JSON.parse(hook.stdout).hookSpecificOutput.updatedToolOutput.stdout)!;
+    const r = spawnSync(process.execPath, [hint[1]!, 'read', hint[2]!, '--lines', '1-3'], { cwd, env, encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    assert.ok(r.stdout.includes(objMesh().split('\n')[1]!), sub);
+  }
+});
+
 test('init-cloud --claude-md: opt-in, keeps existing text, idempotent, and the command works', (t) => {
   const s = sandbox(t);
   const file = join(s.repo, 'CLAUDE.md');

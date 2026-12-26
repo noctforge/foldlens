@@ -32,7 +32,7 @@ Fixed overhead  ██████                31%
 Repeat reads    ███                   14%
 3D/JSON assets  ██                    12%
 File reads      █                      5%
-Bash output     █                     <1%
+Shell output    █                     <1%
 
 TOP BURNERS (size, turns held)
 1. /workspace/public/models/hero.gltf
@@ -109,7 +109,7 @@ This adds one self-contained file and merges the hook entries into `.claude/sett
 
 ### On Windows 11 (PowerShell)
 
-Needs Node 20 or newer and Git for Windows. The plugin installs as above; the drop-in with:
+Works in Claude Code Desktop and in the terminal, with the PowerShell tool and with Git Bash. Needs Node 20 or newer, on the user or system `PATH`, and Git for Windows. In Desktop, add the plugin through its plugin browser or with the commands above; the drop-in with:
 
 ```powershell
 npx.cmd --yes github:noctforge/foldlens init-cloud --claude-md
@@ -124,6 +124,8 @@ Check it, then see where the quota went:
 node .claude/hooks/foldlens/foldlens.mjs doctor
 node .claude/hooks/foldlens/foldlens.mjs xray
 ```
+
+If the drop-in is from v0.2.1 or earlier, run `init-cloud` again: older hooks do not see the PowerShell tool.
 
 The committed files are the same on every system, so one repo works on Windows and in Linux cloud sessions.
 
@@ -187,10 +189,13 @@ node $F handoff --goal "Hero scene" --verified "camera path" --next "rename the 
 | Large JSON | full schema, first 3 and last item, anomalies |
 | Giant diffs | file stats and the main hunks |
 | Anything else | head, error-like lines, tail |
+| A result that repeats an earlier one | a pointer, or only the changed lines |
+| Answers of blender-mcp and similar servers | the same text without its JSON wrapper |
 
 - **Cache-safe.** A result is folded once, on first sight. Earlier turns are never changed and the tool list is fixed.
+- **Repeats only against what Claude still has.** Never across a compaction, a rewind, a long pause or another agent. Changed lines are always shown whole.
 - **Nothing is lost.** The full text, with secrets redacted, stays on your disk and Claude can read or search it by id.
-- **Leaves the rest alone.** Outputs under 4KB, source code, explicit line ranges and anything that does not shrink by a third pass through untouched.
+- **Leaves the rest alone.** Source code and explicit line ranges are never touched. First-time outputs under 4KB, MCP answers and JSON dumps under 16KB that no format above fits, and anything that does not shrink by a third pass through.
 - **Backs off.** If Claude keeps asking for the full text of a command, that command is no longer folded.
 - **Breaks loops gently.** The same error three times brings one short note, then silence for a while. Nothing is ever blocked.
 - **Survives compaction.** Your constraints, failed approaches, edited files and archive ids come back in a note under 2KB.
@@ -230,6 +235,20 @@ Your replies, Claude's own output and the fixed system prompt cost the same as b
 - These are worst-case noisy outputs. A session that is mostly edits and conversation will save far less; run X-Ray to see your own mix.
 - **Loop breaker:** ten identical failing calls bring exactly one note, at the third.
 - Subscription limits are measured in 5-hour and weekly windows, and how they weigh cached tokens is not public. Compounded tokens and wasted turns are the best available proxy; dollar amounts in the tool are API reference prices.
+
+**A long Blender session, measured** (`npm run compare -- --live --shell PowerShell`). A real Claude Code 2.1.358 with a scripted local API runs 31 tool calls. The answers were recorded from Blender 5.3.1 and blender-mcp 2.0.0; which calls are made was chosen by us.
+
+| | Tool results in context | Change | New or changed lines Claude can read | Tool calls |
+|---|---:|---:|---:|---:|
+| Claude Code alone | 102.9 kB | | 100% | 31 |
+| FoldLens 0.2.1, PowerShell | 65.2 kB | -37% | 27% | 31 |
+| FoldLens 0.2.1, Bash | 47.6 kB | -54% | 20% | 31 |
+| **FoldLens 0.3.0, either shell** | **50.5 kB** | **-51%** | **100%** | 31 |
+
+- In Bash 0.3.0 sends slightly more than 0.2.1, on purpose: 0.2.1 saved by cutting dumps that Claude had asked for.
+- This session repeats itself a lot. One without repeats gains nothing from this part: on a real coding session of 109 calls, 0.2.1 and 0.3.0 both saved 5%.
+- The number of calls is fixed by the script, so the test says nothing about how many calls Claude would save.
+- It was run on Linux, with PowerShell 7.5.4. Claude Code Desktop on Windows has not been measured.
 
 Folding takes a few milliseconds on typical output; the hook adds about 50ms per tool call, nearly all of it Node starting up.
 

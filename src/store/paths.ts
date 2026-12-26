@@ -25,8 +25,14 @@ export const real = (p: string): string => {
   }
 };
 
+/**
+ * Commands that Claude runs in a shell get no CLAUDE_PROJECT_DIR. There the committed copy knows its
+ * own project: a recall hint must find the archive from a subfolder and from a worktree too.
+ */
 export function projectDirFrom(cwd?: string): string {
-  return real(process.env['CLAUDE_PROJECT_DIR'] || cwd || process.cwd());
+  const self = process.argv[1] === undefined ? '' : real(process.argv[1]).replaceAll('\\', '/');
+  const own = self.endsWith(`/${DROPIN_FILE}`) ? self.slice(0, -DROPIN_FILE.length - 1) : '';
+  return real(process.env['CLAUDE_PROJECT_DIR'] || cwd || own || process.cwd());
 }
 
 export const hasDropIn = (projectDir: string): boolean => existsSync(join(projectDir, DROPIN_FILE));

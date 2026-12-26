@@ -4,7 +4,7 @@
  * subscriptions count usage is not published.
  */
 import type { Config } from '../core/config.ts';
-import { estimateTokens, fmtTokens, sanitizeInline } from '../core/text.ts';
+import { estimateTokens, fmtTokens, sanitizeInline, SHELL_TOOL } from '../core/text.ts';
 import { contextTokens, num } from '../core/transcript.ts';
 import type { Context, Item, Output, Session } from './model.ts';
 import { label, pct, wrap } from './render.ts';
@@ -108,14 +108,14 @@ export function weigh(u: Record<string, unknown>): Weighed {
   return { output, write, input, read, total: output + write + input + read };
 }
 
-const LOOK = /^(?:ls|tree|cat|bat|head|tail|nl|less|grep|egrep|rg|ag|find|fd|wc|stat|file|du|df|jq|yq|cut|sort|uniq|tr|column|echo|pwd|which|env|printenv|date|diff|cmp|sha\d*sum|md5sum|sed -n|git (?:status|diff|log|show|ls-files|blame|grep|rev-parse|branch|remote)|node (?:-v|--version))\b/;
+const LOOK = /^(?:ls|tree|cat|bat|head|tail|nl|less|grep|egrep|rg|ag|find|fd|wc|stat|file|du|df|jq|yq|cut|sort|uniq|tr|column|echo|pwd|which|env|printenv|date|diff|cmp|sha\d*sum|md5sum|sed -n|git (?:status|diff|log|show|ls-files|blame|grep|rev-parse|branch|remote)|node (?:-v|--version))\b|^(?:Get-(?:Content|ChildItem|Item|Location|Command|Date|FileHash)|gc|gci|dir|type|Test-Path|Select-String|sls|findstr|Select-Object|select|Measure-Object|Sort-Object|Format-(?:Table|List)|Out-String|Write-Output)(?![\w-])/i;
 const CHECK = /^(?:(?:npm|pnpm|yarn|bun)(?: run)? (?:test|lint|build|check|typecheck|tsc)|npx (?:tsc|eslint|vitest|jest|prettier --check)|tsc|eslint|vitest|jest|pytest|python\d? -m pytest|go (?:test|vet|build)|cargo (?:test|check|clippy|build)|ruff|mypy|make (?:test|check|lint))\b/;
 
 /** A step that a batch could hold: it looks at something or checks it, and changes no source. */
 export function isInspection(item: Pick<Item, 'tool' | 'signature'>): boolean {
   if (/^(?:Read|Grep|Glob|LS)$/.test(item.tool)) return true;
-  if (item.tool !== 'Bash') return false;
-  const s = item.signature.replace(/\d?>\s*\/dev\/null|#?>&#?/g, ' ');
+  if (!SHELL_TOOL.test(item.tool)) return false;
+  const s = item.signature.replace(/[\d#*]?>\s*(?:\/dev\/null|\$null)|[#*]?>&#?/g, ' ');
   if (/>|\$\(|`|-delete\b|-exec\b|--output\b/.test(s)) return false;
   return s.split(/&&|\|\||[;|]/).map((p) => p.trim()).filter(Boolean).every((p) => LOOK.test(p) || CHECK.test(p));
 }

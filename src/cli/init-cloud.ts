@@ -101,6 +101,8 @@ node ${DROPIN_FILE} batch <<'EOF'
 EOF
 \`\`\`
 
+  In PowerShell, pipe the JSON as a here-string instead: \`@'\`, the JSON, \`'@ | node ${DROPIN_FILE} batch\`, on lines of their own.
+- **One call per change.** With Blender or another MCP server that runs code, make the change, check it and print the numbers that decide in the same call.
 - **Verifier before iteration.** For visual, 3D or complex builds, first write one deterministic script that prints numbers (bounds, counts, error metrics, pass or fail). Change code against those numbers, not by trial and error.
 - **Dead ends.** Before a second retry of something that failed, run \`ledger check -- CMD\`. Record a failed approach with \`ledger add --note "why" -- CMD\` and do not repeat it.
 - **Handoff.** Before compaction or a new session, run \`handoff --goal "..." --verified "..." --next "..."\`. When continuing earlier work, read \`.foldlens/STATE.md\` first.

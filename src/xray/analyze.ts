@@ -1,5 +1,5 @@
 import type { Config } from '../core/config.ts';
-import { estimateTokens } from '../core/text.ts';
+import { estimateTokens, SHELL_TOOL } from '../core/text.ts';
 import { num } from '../core/transcript.ts';
 import type { Context, Item, Session } from './model.ts';
 
@@ -77,14 +77,14 @@ function requestUnits(u: Record<string, unknown>, cfg: Config): number {
   return num(u['input_tokens']) + (num(u['cache_creation_input_tokens']) * cfg.rateCacheWrite + num(u['cache_read_input_tokens']) * cfg.rateCacheRead + num(u['output_tokens']) * cfg.rateOutput) / cfg.rateInput;
 }
 
-const VIEW = /^(?:cat|bat|head|tail|sed|less|nl)\b/;
+const VIEW = /^(?:cat|bat|head|tail|sed|less|nl|Get-Content|gc|type)\b/i;
 
 function categorise(item: Item, repeatFailure: boolean, repeatRead: boolean): Category {
   if (repeatFailure) return 'retry_loops';
   if (repeatRead) return 'compounding_rereads';
   if (item.structured) return '3d_assets_structured';
-  if (item.tool === 'Read' || item.tool === 'Grep' || item.tool === 'Glob' || (item.tool === 'Bash' && VIEW.test(item.signature))) return 'file_reads';
-  if (item.tool === 'Bash' || item.tool.includes('fl_exec')) return 'bash_output';
+  if (item.tool === 'Read' || item.tool === 'Grep' || item.tool === 'Glob' || (SHELL_TOOL.test(item.tool) && VIEW.test(item.signature))) return 'file_reads';
+  if (SHELL_TOOL.test(item.tool) || item.tool.includes('fl_exec')) return 'bash_output';
   return 'other_tools';
 }
 

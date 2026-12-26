@@ -79,8 +79,9 @@ export function evaluate(events: SessionEvent[], cfg: Config, dead?: { entry: De
     }
   }
 
-  if (current.f && current.c && !current.eh && current.nat >= 2048) {
-    const same = sinceCompact.filter((e) => e.f === current.f && e.c === current.c && !e.eh);
+  // A repeat that was shortened has said so already.
+  if (current.f && current.c && !current.eh && !current.rp && current.nat >= 2048) {
+    const same = sinceCompact.filter((e) => e.ag === current.ag && e.f === current.f && e.c === current.c && !e.eh);
     const key = `read:${current.f}`;
     if (same.length >= cfg.loopThreshold && !cooling(key)) {
       const id = same.findLast((e) => e.id)?.id;
