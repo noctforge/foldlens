@@ -6,7 +6,7 @@ import { byteLen, commandSignature, errorHash, isSourceFile, looksFailed, saniti
 import { contextTokens, type TranscriptLine } from '../core/transcript.ts';
 import { foldAndArchive, type FoldResult } from '../folders/index.ts';
 import type { FolderName } from '../folders/types.ts';
-import { DROPIN_FILE, hasDropIn, projectDirFrom, runningAsDropIn } from '../store/paths.ts';
+import { DROPIN_FILE, hasDropIn, projectDirFrom, real, runningAsDropIn } from '../store/paths.ts';
 import { parseJsonl, readTail, Store, type SessionEvent, type ToolEvent } from '../store/store.ts';
 import { evaluate } from '../watchdog/index.ts';
 import { parseHookInput, renderHookOutput, type HookInput, type ToolCall } from './adapter.ts';
@@ -26,7 +26,7 @@ const READ_RULES: { ext: RegExp; min: number; allow: FolderName[] }[] = [
 /** Cloud has no MCP server, so the recall hint has to be a command that works from the repo root. */
 export function recallHint(projectDir: string, cwd: string | undefined): (id: string) => string {
   if (!runningAsDropIn(projectDir)) return (id) => `fl_read id=${id} lines=1-120 (or fl_search)`;
-  const atRoot = cwd === undefined || cwd === projectDir;
+  const atRoot = cwd === undefined || real(cwd) === real(projectDir);
   const file = atRoot ? DROPIN_FILE : join(projectDir, DROPIN_FILE);
   const quoted = /^[\w@%+=:,./-]+$/.test(file) ? file : `'${file.replaceAll("'", `'\\''`)}'`;
   return (id) => `node ${quoted} read ${id} --lines 1-120 (or --grep TEXT)`;

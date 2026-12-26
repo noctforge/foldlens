@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { apiJson, blenderLog, failingOutput, gltfScene, objMesh, smallOutput } from '../src/bench/fixtures.ts';
 import { buildCheckpoint, CHECKPOINT_MAX_BYTES } from '../src/checkpoint/index.ts';
 import { handleHook } from '../src/hooks/handlers.ts';
 import { hookSettings } from '../src/hooks/adapter.ts';
+import { Store } from '../src/store/store.ts';
 import { evaluate } from '../src/watchdog/index.ts';
 import { cfg, project } from './helpers.ts';
 
@@ -23,6 +24,15 @@ test('small output: no output at all, but it is journaled', (t) => {
   assert.equal(p.bash('ls', smallOutput()), null);
   const [e] = p.store.events('sess-1');
   assert.ok(e?.e === 'tool' && e.raw === 2048 && e.out === 2048 && e.id === undefined);
+});
+
+test('a project reached through a symlink uses the same store', (t) => {
+  const p = project(t);
+  const actual = join(p.dir, 'actual');
+  const link = join(p.dir, 'link');
+  mkdirSync(actual);
+  symlinkSync(actual, link);
+  assert.equal(Store.forProject(link).dir, Store.forProject(actual).dir);
 });
 
 test('Bash: a spilled output is folded from the full file, and only from this session folder', (t) => {

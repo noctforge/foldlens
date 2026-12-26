@@ -210,7 +210,8 @@ function runningAsDropIn(projectDir) {
   const self = process.argv[1];
   return self !== void 0 && real(self) === real(join(projectDir, DROPIN_FILE));
 }
-function storeDir(projectDir) {
+function storeDir(project) {
+  const projectDir = real(project);
   const root = process.env["FOLDLENS_HOME"];
   if (!root && (process.env["CLAUDE_CODE_REMOTE"] === "true" || hasDropIn(projectDir))) return join(projectDir, ".foldlens");
   const slug = basename(projectDir).replace(/[^A-Za-z0-9_-]+/g, "-").slice(0, 40) || "project";
@@ -1645,7 +1646,7 @@ var READ_RULES = [
 ];
 function recallHint(projectDir, cwd) {
   if (!runningAsDropIn(projectDir)) return (id) => `fl_read id=${id} lines=1-120 (or fl_search)`;
-  const atRoot = cwd === void 0 || cwd === projectDir;
+  const atRoot = cwd === void 0 || real(cwd) === real(projectDir);
   const file = atRoot ? DROPIN_FILE : join4(projectDir, DROPIN_FILE);
   const quoted = /^[\w@%+=:,./-]+$/.test(file) ? file : `'${file.replaceAll("'", `'\\''`)}'`;
   return (id) => `node ${quoted} read ${id} --lines 1-120 (or --grep TEXT)`;

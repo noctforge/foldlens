@@ -15,7 +15,8 @@ export function safeSessionId(id: unknown): string {
   return `s-${shortHash(String(id ?? 'unknown'))}`;
 }
 
-const real = (p: string): string => {
+/** One project, one path: macOS alone reaches temp folders through /var and /private/var. */
+export const real = (p: string): string => {
   try {
     return realpathSync(p);
   } catch {
@@ -39,7 +40,8 @@ export function runningAsDropIn(projectDir: string): boolean {
  * Local: outside the repo, so nothing can be committed by accident.
  * Cloud or drop-in: inside the repo (gitignored), because $HOME is not the project's there.
  */
-export function storeDir(projectDir: string): string {
+export function storeDir(project: string): string {
+  const projectDir = real(project);
   const root = process.env['FOLDLENS_HOME'];
   if (!root && (process.env['CLAUDE_CODE_REMOTE'] === 'true' || hasDropIn(projectDir))) return join(projectDir, '.foldlens');
   const slug = basename(projectDir).replace(/[^A-Za-z0-9_-]+/g, '-').slice(0, 40) || 'project';
