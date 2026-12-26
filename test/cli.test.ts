@@ -1,15 +1,17 @@
 /** Runs the built bundle, alone in a temp dir: what a bare cloud container would see. */
 import assert from 'node:assert/strict';
-import { spawn, spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { spawn, spawnSync, type ChildProcessByStdio } from 'node:child_process';
+import { once } from 'node:events';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
+import type { Readable, Writable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { before, test, type TestContext } from 'node:test';
 import { failingOutput, objMesh, testRun } from '../src/bench/fixtures.ts';
 import { CLAUDE_MD_SNIPPET, HIGH_MODE_SNIPPET, mergeClaudeMd, mergeHighMode, mergeSettings, PROBE_AGENT, PROBE_FILE } from '../src/cli/init-cloud.ts';
 import { TOOLS } from '../src/mcp/server.ts';
-import { tempDir } from './helpers.ts';
+import { BASH, linkDir, tempDir } from './helpers.ts';
 
 const DIST = fileURLToPath(new URL('../dist/foldlens.mjs', import.meta.url));
 before(() => assert.ok(existsSync(DIST), 'run "npm run build" before "npm test"'));
@@ -21,7 +23,7 @@ function sandbox(t: TestContext, extraEnv: Record<string, string> = {}) {
   const repo = join(dir, 'repo');
   mkdirSync(repo);
   // A minimal environment: no NODE_PATH, no inherited FoldLens or Claude settings.
-  const env: Record<string, string> = { PATH: process.env['PATH'] ?? '', HOME: dir, CLAUDE_PROJECT_DIR: repo, ...extraEnv };
+  const env: Record<string, string> = { PATH: process.env['PATH'] ?? '', HOME: dir, USERPROFILE: dir, CLAUDE_PROJECT_DIR: repo, ...extraEnv };
   const run = (args: string[], input = '', file = bundle) => spawnSync(process.execPath, [file, ...args], { cwd: repo, env, input, encoding: 'utf8' });
   return { dir, repo, env, bundle, run };
 }
@@ -149,7 +151,7 @@ test('init-cloud --high-mode: composable, idempotent in any order, and its batch
   // The example as written, by a real shell, from the committed copy alone.
   const script = /```bash\n([\s\S]+?)\n```/.exec(high)![1]!;
   spawnSync('git', ['init', '-q'], { cwd: s.repo });
-  const r = spawnSync('bash', ['-c', script], { cwd: s.repo, env: s.env, encoding: 'utf8' });
+  const r = spawnSync(BASH, ['-c', script], { cwd: s.repo, env: s.env, encoding: 'utf8' });
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /^\[FoldLens batch\] 5 steps, 0 failed\n/);
   assert.match(r.stdout, /1\*\tUsage: x/);
@@ -184,9 +186,9 @@ test('batch, ledger and handoff work from the bare bundle', (t) => {
   assert.equal(bad.status, 1);
   assert.match(bad.stderr, /not valid JSON[\s\S]*Example/);
   // An endless writer: only a reader that stops at the limit ever returns.
-  const endless = spawnSync('bash', ['-c', `yes | "${process.execPath}" "${s.bundle}" batch`], { cwd: s.repo, env: s.env, encoding: 'utf8', timeout: 8000 });
+  const endless = spawnSync(BASH, ['-c', `yes | "${process.execPath}" "${s.bundle}" batch`], { cwd: s.repo, env: s.env, encoding: 'utf8', timeout: 8000 });
   assert.match(endless.stderr, /larger than 256KB/);
-  const slow = spawnSync('bash', ['-c', `(sleep 0.5; echo '{"steps":[{"type":"glob_count","pattern":"*"}]}') | "${process.execPath}" "${s.bundle}" batch`], { cwd: s.repo, env: s.env, encoding: 'utf8', timeout: 8000 });
+  const slow = spawnSync(BASH, ['-c', `(sleep 0.5; echo '{"steps":[{"type":"glob_count","pattern":"*"}]}') | "${process.execPath}" "${s.bundle}" batch`], { cwd: s.repo, env: s.env, encoding: 'utf8', timeout: 8000 });
   assert.match(slow.stdout, /^\[FoldLens batch\] 1 steps, 0 failed/, slow.stderr);
 
   assert.match(s.run(['ledger', 'list']).stdout, /no dead ends/);
@@ -210,7 +212,7 @@ test('init-cloud: refuses broken settings and symlinks, changes nothing', (t) =>
   assert.equal(existsSync(join(s.repo, '.claude/hooks')), false);
 
   const s2 = sandbox(t);
-  symlinkSync(s2.dir, join(s2.repo, '.claude'));
+  linkDir(s2.dir, join(s2.repo, '.claude'));
   assert.match(s2.run(['init-cloud']).stderr, /symlink/);
   assert.throws(() => mergeSettings({ hooks: { Stop: 'x' } }), /must be an array/);
 });
@@ -253,9 +255,15 @@ test('MCP: five static tools, small schema, errors are results', async (t) => {
   assert.deepEqual(TOOLS.map((x) => x.name), ['fl_exec', 'fl_search', 'fl_read', 'fl_checkpoint', 'fl_xray']);
   assert.ok(JSON.stringify(TOOLS).length < 1400, `schema is ${JSON.stringify(TOOLS).length} bytes`);
 
+  // Registered before the sandbox, so it runs first: Windows cannot delete the folder of a live process.
+  let child!: ChildProcessByStdio<Writable, Readable, null>;
+  t.after(async () => {
+    const ended = once(child, 'exit');
+    child.kill();
+    await ended;
+  });
   const s = sandbox(t);
-  const child = spawn(process.execPath, [s.bundle, 'mcp'], { cwd: s.repo, env: s.env, stdio: ['pipe', 'pipe', 'inherit'] });
-  t.after(() => child.kill());
+  child = spawn(process.execPath, [s.bundle, 'mcp'], { cwd: s.repo, env: s.env, stdio: ['pipe', 'pipe', 'inherit'] });
   const waiting = new Map<number, (v: any) => void>();
   createInterface({ input: child.stdout }).on('line', (l) => {
     const m = JSON.parse(l);

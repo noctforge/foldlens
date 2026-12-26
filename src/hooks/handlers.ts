@@ -2,6 +2,7 @@ import { join } from 'node:path';
 import { parseBatchHeader } from '../batch/index.ts';
 import { checkpointFor, errorClass } from '../checkpoint/index.ts';
 import { loadConfig, type Config } from '../core/config.ts';
+import { uniformPath } from '../core/platform.ts';
 import { redact } from '../core/redact.ts';
 import { byteLen, commandSignature, errorHash, isSourceFile, looksFailed, sanitizeInline, shortHash } from '../core/text.ts';
 import { contextTokens, type TranscriptLine } from '../core/transcript.ts';
@@ -16,7 +17,7 @@ import { parseHookInput, renderHookOutput, type HookInput, type ToolCall } from 
 
 const CTX_SAMPLE_EVERY = 20;
 const OWN_COMMAND = /foldlens(?:\.mjs)?["']?\s+(read|search|exec|batch|ledger|handoff|xray|checkpoint|doctor|bench)\b/;
-const BATCH_COMMAND = /^(?:node )?["']?[^\s"'|;&]*foldlens(?:\.mjs)?["']? batch\b/;
+const BATCH_COMMAND = /^(?:node(?:\.exe)? )?(?:"[^"]*foldlens(?:\.mjs)?"|'[^']*foldlens(?:\.mjs)?'|[^\s"'|;&]*foldlens(?:\.mjs)?) batch\b/;
 const VIEW_COMMAND = /^(?:cat|bat|head|tail|sed -n|less|nl)\s/;
 
 /** Read-tool folding is opt-in by file type: anything the agent may be about to edit passes through. */
@@ -31,7 +32,8 @@ const READ_RULES: { ext: RegExp; min: number; allow: FolderName[] }[] = [
 export function recallHint(projectDir: string, cwd: string | undefined): (id: string) => string {
   if (!runningAsDropIn(projectDir)) return (id) => `fl_read id=${id} lines=1-120 (or fl_search)`;
   const atRoot = cwd === undefined || real(cwd) === real(projectDir);
-  const file = atRoot ? DROPIN_FILE : join(projectDir, DROPIN_FILE);
+  // Forward slashes: Claude runs this in Git Bash or in PowerShell, and Node accepts them in both.
+  const file = atRoot ? DROPIN_FILE : uniformPath(join(projectDir, DROPIN_FILE));
   const quoted = /^[\w@%+=:,./-]+$/.test(file) ? file : `'${file.replaceAll("'", `'\\''`)}'`;
   return (id) => `node ${quoted} read ${id} --lines 1-120 (or --grep TEXT)`;
 }

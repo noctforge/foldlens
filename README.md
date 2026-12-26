@@ -107,7 +107,27 @@ git add .claude .gitignore CLAUDE.md && git commit -m "Add FoldLens hooks" && gi
 
 This adds one self-contained file and merges the hook entries into `.claude/settings.json`; your own settings and hooks stay. The optional `--claude-md` also adds a short note to `CLAUDE.md`, so that Claude runs heavy commands (tests, renders, builds) through `foldlens.mjs exec --` on its own. Add `--dry-run` to look first. From a phone, ask Claude in a cloud session on that repo to run these commands; sessions started after the merge pick the hooks up.
 
-In the morning, ask in the same session: *run `node .claude/hooks/foldlens/foldlens.mjs xray`*.
+### On Windows 11 (PowerShell)
+
+Needs Node 20 or newer and Git for Windows. The plugin installs as above; the drop-in with:
+
+```powershell
+npx.cmd --yes github:noctforge/foldlens init-cloud --claude-md
+git add .claude .gitignore CLAUDE.md
+git commit -m "Add FoldLens hooks"
+git push
+```
+
+Check it, then see where the quota went:
+
+```powershell
+node .claude/hooks/foldlens/foldlens.mjs doctor
+node .claude/hooks/foldlens/foldlens.mjs xray
+```
+
+The committed files are the same on every system, so one repo works on Windows and in Linux cloud sessions.
+
+In the morning, ask in the same cloud session: *run `node .claude/hooks/foldlens/foldlens.mjs xray`*.
 
 ## Turn Compression for Opus 5.6 `high`
 
@@ -236,6 +256,7 @@ Settings are optional: put a `foldlens.config.json` in the project root, for exa
 - Claude Code does not let hooks replace the output of **failed** commands. Use `fl_exec` or `foldlens exec --` for noisy failing builds; FoldLens suggests it once.
 - Cloud sessions load repo hooks only when they work on a single repository, and the archive disappears with the session's machine.
 - `batch`, like `exec`, starts the programs you name, and `Read(...)` or `Bash(...)` deny rules do not look inside it. Keep its permission prompt if you rely on such rules.
+- On Windows, `exec`, `batch` and `fl_exec` start `npm`, `npx` and other `.cmd` files too, but refuse arguments with characters that `cmd.exe` would interpret, such as `&`, `%` or `^`.
 - Redaction covers common secret formats, not every possible one.
 
 Why things are the way they are: [docs/DECISIONS.md](docs/DECISIONS.md).

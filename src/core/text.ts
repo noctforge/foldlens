@@ -44,7 +44,7 @@ export function cleanTerminal(text: string): string {
 }
 
 const ERROR_WORDS =
-  /\b(?:errors?|fatal|exceptions?|traceback|panic(?:ked)?|failed|failures?|failing|segfault|segmentation fault|undefined reference|cannot|could not|unable to|not found|denied|refused|timed? ?out|assert(?:ion)?|abort(?:ed)?|killed|core dumped|out of memory|critical)\b|\bERR!|[a-z](?:Error|Exception)\b|^E\s{2,}|\bERR_[A-Z_]+/i;
+  /\b(?:errors?|fatal|exceptions?|traceback|panic(?:ked)?|failed|failures?|failing|segfault|segmentation fault|undefined reference|cannot|could not|unable to|not found|denied|refused|timed? ?out|assert(?:ion)?|abort(?:ed)?|killed|core dumped|out of memory|critical|not recognized)\b|\bERR!|[a-z](?:Error|Exception)\b|^E\s{2,}|\bERR_[A-Z_]+|\bEXCEPTION_[A-Z_]+/i;
 const NOT_ERRORS =
   /\b(?:0|no|zero|without) (?:errors?|failures?|failed|failing)\b|\b(?:errors?|failed|failures?):? ?=?0\b|\berrors?[-_.]?(?:handler|boundary|page|log|code)s?\b/gi;
 
@@ -77,6 +77,7 @@ function stabilise(line: string): string {
     .replace(/\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,64}\b/gi, '<hex>')
     .replace(/\b\d+(?:\.\d+)?\s?(?:ms|s|sec|seconds?|m|min|MB|KB|GB|MiB|KiB|M|K|G)\b/g, '<dur>')
     .replace(/\/(?:tmp|var\/folders)\/[^\s:'")]+/g, '<tmp>')
+    .replace(/\b[a-z]:[\\/][^:'"<>|]{0,200}?[\\/]te?mp[\\/][^\s:'")]+/gi, '<tmp>')
     .replace(/:\d+(?::\d+)?\b/g, ':<pos>')
     .replace(/\b(pid|process|thread)[ =:]*\d+/gi, '$1 <n>')
     .replace(/\s+/g, ' ')
@@ -126,7 +127,7 @@ export function commandSignature(command: string): string {
 
 const SOURCE_EXT =
   /\.(?:[cm]?[jt]sx?|py|pyi|rb|go|rs|java|kt|kts|swift|c|h|cc|cpp|hpp|cs|php|lua|sh|bash|zsh|fish|sql|css|scss|less|html?|vue|svelte|astro|md|mdx|rst|toml|ya?ml|ini|cfg|conf|glsl|vert|frag|wgsl|hlsl|proto|graphql|tf|dockerfile|gd|ex|exs|hs|ml|scala|dart|r|jl)$/i;
-export const isSourceFile = (path: string): boolean => SOURCE_EXT.test(path) || /(?:^|\/)(?:Dockerfile|Makefile|CMakeLists\.txt)$/i.test(path);
+export const isSourceFile = (path: string): boolean => SOURCE_EXT.test(path) || /(?:^|[\\/])(?:Dockerfile|Makefile|CMakeLists\.txt)$/i.test(path);
 
 const lastStage = (command: string): string =>
   (command.split(/&&|;|\n/).filter((p) => p.trim() !== '').at(-1) ?? '').split(/\|(?!\|)/).at(-1)!.trim();

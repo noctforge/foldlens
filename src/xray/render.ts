@@ -18,7 +18,7 @@ export const label = (s: string, max: number): string => {
   const clean = sanitizeInline(s, 400);
   if (clean.length <= max) return clean;
   // Paths are recognised by their end, commands by their start.
-  return !clean.replace(/^again: /, '').includes(' ') && clean.includes('/') ? `…${clean.slice(-(max - 1))}` : `${clean.slice(0, max - 1)}…`;
+  return !clean.replace(/^again: /, '').includes(' ') && /[\\/]/.test(clean) ? `…${clean.slice(-(max - 1))}` : `${clean.slice(0, max - 1)}…`;
 };
 const duration = (r: Report): string => {
   if (r.start === undefined || r.end === undefined) return '?';

@@ -184,7 +184,7 @@ export function analyze(session: Session, cfg: Config): Report {
   };
 }
 
-const short = (s: string): string => (s.length <= 60 ? s : s.includes('/') && !s.includes(' ') ? `…${s.slice(-56)}` : `${s.slice(0, 57)}…`);
+const short = (s: string): string => (s.length <= 60 ? s : /[\\/]/.test(s) && !s.includes(' ') ? `…${s.slice(-56)}` : `${s.slice(0, 57)}…`);
 
 function recommend(burners: Burner[], categories: Report['categories'], loops: Loop[]): string[] {
   const top = (c: Category): Burner | undefined => burners.find((b) => b.category === c);

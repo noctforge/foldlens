@@ -2,9 +2,10 @@
  * STATE.md: what a fresh window needs to continue, in at most 2KB. Unlike the checkpoint, which one
  * session gets back after its own compaction, this is a file that another session can read.
  */
-import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { latestTodos, readTranscriptEnds } from '../checkpoint/index.ts';
+import { replaceFile } from '../core/platform.ts';
 import { redact } from '../core/redact.ts';
 import { byteLen, sanitizeInline } from '../core/text.ts';
 import { humanText, type TranscriptLine } from '../core/transcript.ts';
@@ -114,7 +115,7 @@ function writeState(projectDir: string, text: string): string {
   ignoreSelf(dir);
   const tmp = `${file}.${process.pid}.tmp`;
   writeFileSync(tmp, text, { mode: 0o600 });
-  renameSync(tmp, file);
+  replaceFile(tmp, file);
   return file;
 }
 

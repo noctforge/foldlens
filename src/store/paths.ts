@@ -1,6 +1,7 @@
-import { existsSync, realpathSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
+import { realPath } from '../core/platform.ts';
 import { sha256, shortHash } from '../core/text.ts';
 
 export const DROPIN_DIR = '.claude/hooks/foldlens';
@@ -15,10 +16,10 @@ export function safeSessionId(id: unknown): string {
   return `s-${shortHash(String(id ?? 'unknown'))}`;
 }
 
-/** One project, one path: macOS alone reaches temp folders through /var and /private/var. */
+/** One project, one path: macOS reaches temp folders through /var and /private/var, Windows spells one folder C:\Repo and c:\repo. */
 export const real = (p: string): string => {
   try {
-    return realpathSync(p);
+    return realPath(p);
   } catch {
     return resolve(p);
   }

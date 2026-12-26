@@ -65,6 +65,17 @@ Consequences:
 - **"Calls 38-51" counts tool calls.** Hooks do not see turns.
 - **`STATE.md` is a file, not an injection.** Nothing is added to a new session by itself. `PreCompact` refreshes the file only if it already exists.
 
+## Windows
+
+- **`.cmd` and `.bat` files start without `shell: true`.** Node refuses them on purpose, because `cmd.exe` parses their arguments again and no quoting is safe in every script. A shim from npm, pnpm or yarn is resolved to its script and `node` starts that, with any argument. Other batch files, `npm.cmd` included, run through `cmd.exe /d /s /v:off /c`, and an argument with one of `"%!^&|<>()` or a line break is refused. Cost: `npm install x@^1` needs another way.
+- **Programs are looked up on `PATH` only.** Windows would try the project folder first, so a repository could bring its own `git.exe`.
+- **A timeout ends the process tree with `taskkill /t`**, since Windows has no process groups. If something still holds the output open five seconds later, the answer goes out without it.
+- **Paths are compared twice.** First by text, ignoring case, before any file is touched: opening `\\host\share` would already send a login there. Then by real path, exactly, because a folder can be case-sensitive. The real path comes from the native call, which restores case and expands `RUNNER~1`; a mapped or `subst` drive keeps its letter.
+- **Creating a file with `wx` follows a dangling link on Windows** (seen in CI), so links are looked for explicitly first.
+- **Replacing a file is retried for half a second**: virus scanners and parallel hooks keep files open.
+- **The committed drop-in is the same on every system.** Hook paths use forward slashes. Existing files keep their line endings, and a CRLF checkout counts as unchanged. A `CLAUDE.md` or `.gitignore` in UTF-16 is refused, since adding UTF-8 text would destroy it.
+- **The archive relies on the user profile's own permissions**; mode bits do nothing there.
+
 ## Opus 5.6 at effort high
 
 - **`fl-probe` has no `effort` field.** The documented values are `low` to `max`; `inherit` is not one of them. Measured with 2.1.358: without the field, a subagent with `model: inherit` runs on the session's model at the session's effort. `CLAUDE_CODE_SUBAGENT_EFFORT` or `CLAUDE_CODE_SUBAGENT_MODEL` would change that.
@@ -77,6 +88,7 @@ Consequences:
 
 ## X-Ray
 
+- **The latest session is the newest transcript in which the model answered.** A window where only `/context` ran leaves a transcript too.
 - **Impact = tokens × later turns that carried them**, ending at the next compaction. Burn in input-token equivalents is one cache write (1.25×) plus one cache read (0.05×) per later turn.
 - **How subscription limits weigh cached tokens is not published.** The ranking uses API price ratios as a proxy, and dollar figures are reference only.
 - **4 bytes per token**, applied to both sides of every comparison. Dense numbers tokenise worse than that, so assets are probably under-counted. API totals come from the transcript itself.
@@ -94,12 +106,14 @@ Consequences:
 ## Security
 
 - `fl_exec` and `batch` start programs without a shell, but they still start programs. `fl_exec` goes through Claude Code's permission prompt for that tool, and `Bash(...)` deny rules do not apply to what either of them runs. `Read(...)` rules do not apply to the files a batch reads. Do not allow them blanket-wide if you rely on such rules.
-- Redaction is pattern based. It catches common formats, not every possible secret. The archive is created with owner-only permissions.
+- Redaction is pattern based. It catches common formats, not every possible secret. The archive is created with owner-only permissions (on Windows it inherits those of the user profile).
 - `foldlens.config.json` in a repo is untrusted: only known numeric keys within safe ranges are read.
 
 ## Known limits
 
 - Cloud sessions load repo hooks only when the session has a single repository.
 - The cloud archive lives on the session's VM and is lost when that VM is reclaimed.
-- Windows is untested in CI.
+- The hook behaviour in the table at the top was measured on Linux. On Windows CI runs the hook process, not Claude Code itself.
+- Claude Code's optional PowerShell tool is not hooked; its result format has not been measured. The Bash tool (Git Bash) is.
+- Output is read as UTF-8. Old Windows console programs that print in another code page come out garbled.
 - Benchmark retry figures are a model with stated assumptions. No live A/B test against the real API has been run.

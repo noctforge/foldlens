@@ -48,7 +48,7 @@ export async function doctor(projectDir: string, bundlePath: string | null): Pro
       const env = { ...process.env, FOLDLENS_HOME: join(tmp, 'home'), CLAUDE_PROJECT_DIR: tmp };
       const run = (input: string) => {
         const t = performance.now();
-        const r = spawnSync(process.execPath, [bundlePath, 'hook'], { input, env, encoding: 'utf8', timeout: 10_000 });
+        const r = spawnSync(process.execPath, [bundlePath, 'hook'], { input, env, encoding: 'utf8', timeout: 10_000, windowsHide: true });
         return { ms: performance.now() - t, status: r.status, out: r.stdout };
       };
       const runs = Array.from({ length: 5 }, () => run(event));
@@ -59,7 +59,7 @@ export async function doctor(projectDir: string, bundlePath: string | null): Pro
       add(bad.status === 0 && bad.out === '' ? 'ok' : 'fail', 'Fail-open', 'malformed input passes through with exit 0');
     } else add('warn', 'Hook', 'not checked: run "npm run build" first');
   } finally {
-    rmSync(tmp, { recursive: true, force: true });
+    rmSync(tmp, { recursive: true, force: true, maxRetries: 3 });
   }
 
   const { problems } = loadConfig(projectDir);

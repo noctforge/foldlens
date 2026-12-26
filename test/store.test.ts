@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdirSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { parseRange, readArchive, searchArchives } from '../src/cli/recall.ts';
@@ -9,7 +9,7 @@ import { foldAndArchive } from '../src/folders/index.ts';
 import { safeSessionId } from '../src/store/paths.ts';
 import { search } from '../src/store/search.ts';
 import { Store } from '../src/store/store.ts';
-import { allBytes, cfg, project, recall, tempDir } from './helpers.ts';
+import { allBytes, cfg, linkFile, project, recall, tempDir } from './helpers.ts';
 
 const SECRETS: Record<string, string> = {
   anthropic: `sk-ant-api03-${'Ab1_'.repeat(20)}`,
@@ -86,7 +86,7 @@ test('an archive entry swapped for a symlink is not followed', (t) => {
   const store = new Store(join(dir, 'store'));
   store.putArchive('real', { folder: 'generic', s: 's' });
   writeFileSync(join(dir, 'outside'), 'secret');
-  symlinkSync(join(dir, 'outside'), join(store.dir, 'archive', 'fl_aaaaaaaaaaaa.txt'));
+  if (!linkFile(t, join(dir, 'outside'), join(store.dir, 'archive', 'fl_aaaaaaaaaaaa.txt'))) return;
   assert.equal(store.getArchive('fl_aaaaaaaaaaaa'), null);
 });
 

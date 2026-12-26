@@ -1,7 +1,9 @@
 import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { EXAMPLE } from '../batch/spec.ts';
+import { decodeText, decodeUtf8, replaceFile, toLf, WINDOWS, withEolOf } from '../core/platform.ts';
+import { findOnWindows } from '../core/program.ts';
 import { hookSettings } from '../hooks/adapter.ts';
 import { DROPIN_DIR, DROPIN_FILE } from '../store/paths.ts';
 
@@ -9,9 +11,12 @@ type Json = Record<string, unknown>;
 const isObj = (v: unknown): v is Json => typeof v === 'object' && v !== null && !Array.isArray(v);
 
 /** Ours if any argument points into the drop-in folder. Everything else belongs to the user. */
-const isOurs = (hook: unknown): boolean => isObj(hook) && [hook['command'], ...(Array.isArray(hook['args']) ? hook['args'] : [])].some((x) => typeof x === 'string' && x.includes(`${DROPIN_DIR}/`));
+const isOurs = (hook: unknown): boolean => isObj(hook) && [hook['command'], ...(Array.isArray(hook['args']) ? hook['args'] : [])].some((x) => typeof x === 'string' && x.replaceAll('\\', '/').includes(`${DROPIN_DIR}/`));
 
-/** Keeps every user setting and hook; replaces only earlier FoldLens entries. Idempotent. */
+/**
+ * Keeps every user setting and hook; replaces only earlier FoldLens entries. Idempotent. The path has
+ * forward slashes on every system: the same committed file is read on Windows and in the cloud.
+ */
 export function mergeSettings(current: unknown): Json {
   if (!isObj(current)) throw new Error('.claude/settings.json must contain a JSON object');
   const hooks = current['hooks'] ?? {};
@@ -43,12 +48,14 @@ function writeAtomic(path: string, content: string | Buffer): void {
   mkdirSync(dirname(path), { recursive: true });
   const tmp = `${path}.${process.pid}.tmp`;
   writeFileSync(tmp, content);
-  renameSync(tmp, path);
+  replaceFile(tmp, path);
 }
 
 const isIgnored = (root: string, rel: string): boolean => {
+  const git = WINDOWS ? findOnWindows('git', root) : 'git';
+  if (git === null) return false;
   try {
-    execFileSync('git', ['check-ignore', '-q', '--no-index', rel], { cwd: root, stdio: 'ignore' });
+    execFileSync(git, ['check-ignore', '-q', '--no-index', rel], { cwd: root, stdio: 'ignore', windowsHide: true });
     return true;
   } catch {
     return false;
@@ -124,13 +131,15 @@ You inspect one thing and report facts. You have no project instructions: everyt
 - Answer in at most 25 lines: the result first, then the numbers with file:line, then what you could not determine. Never paste raw dumps.
 `;
 
-/** Appends a block, or refreshes an earlier one in place. All other text stays as it was. */
-function mergeBlock(current: string, start: string, end: string, snippet: string): string {
+/** Appends a block, or refreshes an earlier one in place, in the file's own line endings. All other text stays as it was. */
+function mergeBlock(current: string, start: string, end: string, lfSnippet: string): string {
+  const snippet = withEolOf(current, lfSnippet);
+  const eol = withEolOf(current, '\n');
   const from = current.indexOf(start);
   const to = current.indexOf(end, from);
   if (from >= 0 && to >= 0) return current.slice(0, from) + snippet + current.slice(to + end.length);
   if (current.includes(start) || current.includes(end)) throw new Error('CLAUDE.md has a damaged foldlens block; remove it first (nothing was changed)');
-  return `${current.trim() === '' ? '' : `${current}${current.endsWith('\n') ? '' : '\n'}\n`}${snippet}\n`;
+  return `${current.trim() === '' ? '' : `${current}${current.endsWith('\n') ? '' : eol}${eol}`}${snippet}${eol}`;
 }
 export const mergeClaudeMd = (current: string): string => mergeBlock(current, BLOCK_START, BLOCK_END, CLAUDE_MD_SNIPPET);
 export const mergeHighMode = (current: string): string => mergeBlock(current, HIGH_START, HIGH_END, HIGH_MODE_SNIPPET);
@@ -156,24 +165,28 @@ export function initCloud(root: string, bundle: Buffer, opts: { dryRun: boolean;
   const settingsPath = join(root, settingsRel);
   let before = '';
   let current: unknown = {};
+  const readUtf8 = (rel: string): string => (existsSync(join(root, rel)) ? decodeUtf8(readFileSync(join(root, rel)), rel) : '');
   if (existsSync(settingsPath)) {
-    before = readFileSync(settingsPath, 'utf8');
+    const raw = readFileSync(settingsPath);
+    before = raw.toString('utf8');
     try {
-      current = before.trim() === '' ? {} : JSON.parse(before);
+      const json = decodeText(raw);
+      current = json.trim() === '' ? {} : JSON.parse(json);
     } catch {
       throw new Error(`${settingsRel} is not valid JSON; fix it first (nothing was changed)`);
     }
   }
-  const after = `${JSON.stringify(mergeSettings(current), null, 2)}\n`;
+  const after = withEolOf(before, `${JSON.stringify(mergeSettings(current), null, 2)}\n`);
 
   const bundlePath = join(root, DROPIN_FILE);
-  const sameBundle = existsSync(bundlePath) && readFileSync(bundlePath).equals(bundle);
+  // With core.autocrlf Git checks the same file out with other line endings.
+  const sameBundle = existsSync(bundlePath) && toLf(readFileSync(bundlePath, 'latin1')) === toLf(bundle.toString('latin1'));
   const ignorePath = join(root, '.gitignore');
-  const ignore = existsSync(ignorePath) ? readFileSync(ignorePath, 'utf8') : '';
+  const ignore = readUtf8('.gitignore');
   const hasIgnore = ignore.split(/\r?\n/).some((l) => /^\/?\.foldlens\/?$/.test(l.trim()));
 
   const memoryPath = join(root, memoryRel);
-  const memory = memo && existsSync(memoryPath) ? readFileSync(memoryPath, 'utf8') : '';
+  const memory = memo ? readUtf8(memoryRel) : '';
   let newMemory = memory;
   if (claudeMd) newMemory = mergeClaudeMd(newMemory);
   if (highMode) newMemory = mergeHighMode(newMemory);
@@ -182,7 +195,7 @@ export function initCloud(root: string, bundle: Buffer, opts: { dryRun: boolean;
   const probePath = join(root, PROBE_FILE);
   const oldProbe = probe && existsSync(probePath) ? readFileSync(probePath, 'utf8') : '';
   const foreignProbe = oldProbe !== '' && !oldProbe.includes(PROBE_MARK);
-  const writeProbe = probe && !foreignProbe && oldProbe !== PROBE_AGENT;
+  const writeProbe = probe && !foreignProbe && toLf(oldProbe) !== PROBE_AGENT;
 
   const actions = [
     `${sameBundle ? 'keep  ' : 'write '} ${DROPIN_FILE} (${(bundle.length / 1024).toFixed(0)}KB, no dependencies)`,
@@ -197,7 +210,7 @@ export function initCloud(root: string, bundle: Buffer, opts: { dryRun: boolean;
       chmodSync(bundlePath, 0o755);
     }
     if (after !== before) writeAtomic(settingsPath, after);
-    if (!hasIgnore) writeAtomic(ignorePath, `${ignore}${ignore && !ignore.endsWith('\n') ? '\n' : ''}.foldlens/\n`);
+    if (!hasIgnore) writeAtomic(ignorePath, `${ignore}${withEolOf(ignore, `${ignore && !ignore.endsWith('\n') ? '\n' : ''}.foldlens/\n`)}`);
     if (newMemory !== memory) writeAtomic(memoryPath, newMemory);
     if (writeProbe) writeAtomic(probePath, PROBE_AGENT);
   }

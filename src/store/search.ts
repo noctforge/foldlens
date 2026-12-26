@@ -25,7 +25,7 @@ interface Chunk {
 }
 
 function* chunksOf(id: string, text: string): Generator<Chunk> {
-  const lines = text.split('\n');
+  const lines = text.split(/\r?\n/);
   for (let i = 0; i < lines.length; i += CHUNK_LINES) yield { id, from: i + 1, text: lines.slice(i, i + CHUNK_LINES).join('\n') };
 }
 

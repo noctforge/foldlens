@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { decodeText } from './platform.ts';
 
 export interface Config {
   /** Outputs smaller than this many bytes are never touched. */
@@ -71,7 +72,7 @@ export function loadConfig(projectDir: string): { config: Config; problems: stri
   const problems: string[] = [];
   let text: string;
   try {
-    text = readFileSync(join(projectDir, CONFIG_FILE), 'utf8');
+    text = decodeText(readFileSync(join(projectDir, CONFIG_FILE)));
   } catch {
     return { config, problems };
   }

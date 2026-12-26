@@ -6,6 +6,7 @@
 import { capture } from '../cli/exec.ts';
 import type { Config } from '../core/config.ts';
 import { nativeShownBytes } from '../core/native.ts';
+import { toLf } from '../core/platform.ts';
 import { redact } from '../core/redact.ts';
 import { byteLen, commandSignature, errorHash, isErrorLine, sanitizeInline } from '../core/text.ts';
 import { foldAndArchive, type FoldResult } from '../folders/index.ts';
@@ -65,7 +66,7 @@ async function runExec(step: Extract<Step, { type: 'exec' }>, remainingMs: numbe
     // The program did run, so its output must be reported even if the store is unusable.
     o.store.logError('batch', e);
   }
-  const text = fold?.text ?? redact(output);
+  const text = fold?.text ?? toLf(redact(output));
   const lines = [note, text.trimEnd()].filter(Boolean);
   const hash = failed ? errorHash(redact(`${note}\n${output}`), signature) : undefined;
   if (hash) {
@@ -199,7 +200,7 @@ export async function runBatch(spec: BatchSpec, o: BatchOptions): Promise<BatchR
 
 /** For the hook: which step failed, from the line that FoldLens itself wrote. */
 export function parseBatchHeader(text: string): { failed: boolean; signature?: string; hash?: string } | null {
-  const m = /^\[FoldLens batch\] \d+ steps, (\d+) failed(?: \| see #\d+ err ([a-f0-9]{12}) ([^\n]{1,160}))?(?:\n|$)/.exec(text);
+  const m = /^\[FoldLens batch\] \d+ steps, (\d+) failed(?: \| see #\d+ err ([a-f0-9]{12}) ([^\r\n]{1,160}))?(?:\r?\n|$)/.exec(text);
   if (!m) return null;
   return { failed: m[1] !== '0', ...(m[2] ? { hash: m[2], signature: m[3]! } : {}) };
 }

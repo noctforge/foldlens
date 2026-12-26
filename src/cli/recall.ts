@@ -22,7 +22,7 @@ export function readArchive(store: Store, id: string, opts: { lines?: string | u
   const text = store.getArchive(id);
   if (text === null) throw new Error(`${id} is not in this project's archive (purged, or from another machine)`);
   store.recordExpand(id);
-  const all = text.split('\n');
+  const all = text.split(/\r?\n/);
   const out: string[] = [];
   let bytes = 0;
   const push = (line: string): boolean => {
