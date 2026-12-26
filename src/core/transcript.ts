@@ -2,6 +2,8 @@
 export interface TranscriptLine {
   type?: string;
   subtype?: string;
+  uuid?: string;
+  parentUuid?: string | null;
   isMeta?: boolean;
   isSidechain?: boolean;
   isCompactSummary?: boolean;
@@ -35,6 +37,25 @@ export const blocksOf = (l: TranscriptLine): Block[] => {
   if (typeof c === 'string') return [{ type: 'text', text: c }];
   return Array.isArray(c) ? c.filter((b): b is Block => typeof b === 'object' && b !== null) : [];
 };
+
+/**
+ * Is that tool call on the branch the conversation is on now? After a rewind the transcript still has
+ * the abandoned branch, but Claude does not. Unknown counts as yes: a pointer names the way to the full text.
+ */
+export function onCurrentBranch(lines: TranscriptLine[], toolUseId: string): boolean {
+  const main = lines.filter((l) => l.uuid && !l.isSidechain);
+  const byId = new Map(main.map((l) => [l.uuid!, l]));
+  const target = main.find((l) => l.type === 'assistant' && blocksOf(l).some((b) => b.id === toolUseId));
+  if (!target) return true;
+  let at = main.at(-1);
+  for (let i = 0; at && i <= main.length; i++) {
+    // Parallel calls are lines of one message, and only one of them is an ancestor of what follows.
+    if (at === target || (at.message?.id !== undefined && at.message.id === target.message?.id)) return true;
+    if (!at.parentUuid) return false;
+    at = byId.get(at.parentUuid);
+  }
+  return true;
+}
 
 export function resultText(content: unknown): string {
   if (typeof content === 'string') return content;

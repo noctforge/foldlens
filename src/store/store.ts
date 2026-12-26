@@ -35,6 +35,16 @@ export interface ToolEvent {
   ec?: string;
   /** Context tokens, sampled from the transcript. */
   ctx?: number;
+  /** Subagent that made the call. */
+  ag?: string;
+  /** What Claude was shown in full (see putView), so that a later repeat can be compared with it. */
+  v?: string;
+  /** Id that the full output has, or would have, in the archive. */
+  src?: string;
+  /** Tool use id, to find the call in the transcript again. */
+  u?: string;
+  /** Shown as a repeat: only the changes, or a pointer. */
+  rp?: 1;
 }
 export type SessionEvent =
   | ToolEvent
@@ -196,6 +206,52 @@ export class Store {
       return readFileSync(file, 'utf8');
     } catch {
       return null;
+    }
+  }
+
+  /**
+   * What Claude was shown, kept for a few days as the base for repeats. Apart from the archives, so
+   * that searches do not find everything twice. The caller has made sure that it holds no secret.
+   */
+  putView(text: string): string {
+    const hash = shortHash(text);
+    this.ensure('views');
+    const file = this.path('views', `${hash}.txt`);
+    if (this.getView(hash) === text) return hash;
+    const tmp = this.path('views', `.${hash}.${process.pid}.tmp`);
+    writeFileSync(tmp, text, { mode: 0o600, flag: 'wx' });
+    try {
+      replaceFile(tmp, file);
+    } catch (e) {
+      if (this.getView(hash) !== text) throw e;
+    }
+    return hash;
+  }
+
+  getView(hash: string): string | null {
+    if (!/^[a-f0-9]{12}$/.test(hash)) return null;
+    const file = this.path('views', `${hash}.txt`);
+    try {
+      if (!lstatSync(file).isFile()) return null;
+      const text = readFileSync(file, 'utf8');
+      return shortHash(text) === hash ? text : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Whatever the retention: a view is of no use once its session is over. */
+  pruneViews(olderThanDays = 2): void {
+    const cutoff = Date.now() - olderThanDays * 86_400_000;
+    let names: string[];
+    try {
+      names = readdirSync(this.path('views'));
+    } catch {
+      return;
+    }
+    for (const n of names) {
+      const file = this.path('views', n);
+      if ((lstatSync(file, { throwIfNoEntry: false })?.mtimeMs ?? cutoff) < cutoff) rmSync(file, { force: true });
     }
   }
 

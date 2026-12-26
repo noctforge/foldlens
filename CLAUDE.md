@@ -7,6 +7,7 @@ Hooks, CLI and MCP server for Claude Code that show where quota went and keep no
 - `npm run build`: type-check, then bundle to `dist/`. Commit `dist/`: plugins are installed from git without a build step.
 - `npm test`: Node's test runner on `test/*.test.ts` (needs Node 22.18+). CLI tests run the built bundle, so build first.
 - `npm run bench`, `npm run fixture` (regenerates `fixtures/overnight-3d-session.jsonl`).
+- `npm run compare`: this tree against v0.2.1 on a recorded Blender session. `-- --live` goes through a real `claude` with a scripted local API (no quota), `-- --shell PowerShell|Bash`, `-- --session FILE.jsonl`.
 
 ## Rules that must not break
 
@@ -25,6 +26,7 @@ Hooks, CLI and MCP server for Claude Code that show where quota went and keep no
 
 - `src/hooks/adapter.ts`: the only file that knows Claude Code's hook JSON. `handlers.ts` holds the logic.
 - `src/folders/`: one file per format, `index.ts` picks, gates and archives, `guard.ts` is the anti-retry guard.
+- `src/folders/repeat.ts`: results that repeat an earlier one. Only against what is still in context: never across a compaction, a rewind, another agent or a long pause.
 - `src/store/`: files and JSONL are the source of truth; SQLite FTS5 is a disposable search index.
 - `src/watchdog/`: pure function over the session journal.
 - `src/xray/`: `model.ts` parses, `analyze.ts` does the maths, `render.ts` prints (46 columns). `turns.ts` is the turn audit behind `--turns`.

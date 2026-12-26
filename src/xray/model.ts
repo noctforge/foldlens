@@ -63,7 +63,7 @@ export interface Session {
 
 const ASSET = /\.(?:obj|gltf|glb|stl|ply|svg|fbx|usda?|dae|mtl)\b/i;
 const GENERATED = /(?:package-lock\.json|yarn\.lock|pnpm-lock\.yaml|\.min\.(?:js|css)|\.map|\.geojson)\b/i;
-const VIEW = /^(?:cat|bat|head|tail|sed|less|nl|python3? -m json\.tool|jq|curl)\b/;
+const VIEW = /^(?:cat|bat|head|tail|sed|less|nl|python3? -m json\.tool|jq|curl|Get-Content|gc|type)\b/i;
 
 export function isStructured(target: string, bytes: number, text?: string): boolean {
   if (ASSET.test(target) && (bytes > 512 || text === undefined)) return true;

@@ -1,5 +1,5 @@
 import { closeSync, fstatSync, openSync, readSync } from 'node:fs';
-import { byteLen, isErrorLine, sanitizeInline, truncate } from '../core/text.ts';
+import { byteLen, isErrorLine, sanitizeInline, SHELL_TOOL, truncate } from '../core/text.ts';
 import { redact } from '../core/redact.ts';
 import { blocksOf, humanText, type TranscriptLine } from '../core/transcript.ts';
 import { parseJsonl, type SessionEvent, type Store, type ToolEvent } from '../store/store.ts';
@@ -76,7 +76,7 @@ export function buildCheckpoint(opts: { lines: TranscriptLine[]; events: Session
   const failures = new Map<string, { count: number; ec?: string | undefined }>();
   for (const e of tools) {
     if (e.ok) failures.delete(e.s);
-    else if (e.n === 'Bash' || e.n.includes('fl_exec')) failures.set(e.s, { count: (failures.get(e.s)?.count ?? 0) + 1, ec: e.ec ?? failures.get(e.s)?.ec });
+    else if (SHELL_TOOL.test(e.n) || e.n.includes('fl_exec')) failures.set(e.s, { count: (failures.get(e.s)?.count ?? 0) + 1, ec: e.ec ?? failures.get(e.s)?.ec });
   }
   const pointers = [...new Map(tools.filter((e) => e.id).map((e) => [e.id!, e])).values()].slice(-6).reverse();
 

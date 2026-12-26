@@ -1,6 +1,6 @@
 {
   "name": "foldlens",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "Quota X-Ray, cache-safe output folding and an overnight loop breaker for Claude Code. Local, deterministic, zero telemetry.",
   "license": "MIT",
   "type": "module",
@@ -13,6 +13,7 @@
     "build": "tsc --noEmit && node scripts/build.mjs",
     "test": "node --test --test-reporter=spec \"test/*.test.ts\"",
     "bench": "node dist/foldlens.mjs bench",
+    "compare": "node scripts/compare.mjs",
     "fixture": "node scripts/make-fixture.ts",
     "check:dist": "npm run build && git diff --exit-code -- dist"
   },

@@ -2,15 +2,16 @@ import { join } from 'node:path';
 import { parseBatchHeader } from '../batch/index.ts';
 import { checkpointFor, errorClass } from '../checkpoint/index.ts';
 import { loadConfig, type Config } from '../core/config.ts';
-import { uniformPath } from '../core/platform.ts';
+import { inside, uniformPath } from '../core/platform.ts';
 import { redact } from '../core/redact.ts';
-import { byteLen, commandSignature, errorHash, isSourceFile, looksFailed, sanitizeInline, shortHash } from '../core/text.ts';
-import { contextTokens, type TranscriptLine } from '../core/transcript.ts';
-import { foldAndArchive, type FoldResult } from '../folders/index.ts';
+import { byteLen, cleanTerminal, commandSignature, errorHash, isSourceFile, looksFailed, sanitizeInline, shortHash, showsSource } from '../core/text.ts';
+import { contextTokens, onCurrentBranch, type TranscriptLine } from '../core/transcript.ts';
+import { foldAndArchive, FOLDERS, type FoldResult } from '../folders/index.ts';
+import { findBase, listChanges, MAX_DIFF_BYTES, MAX_VIEW_BYTES, repeatsWelcome, samePointer, splitJson, withoutHeaders, type View } from '../folders/repeat.ts';
 import type { FolderName } from '../folders/types.ts';
 import { handoff, hasState } from '../handoff/index.ts';
 import { markFixed, recordFailure } from '../ledger/index.ts';
-import { DROPIN_FILE, hasDropIn, projectDirFrom, real, runningAsDropIn } from '../store/paths.ts';
+import { archiveId, DROPIN_FILE, hasDropIn, projectDirFrom, real, runningAsDropIn } from '../store/paths.ts';
 import { parseJsonl, readTail, Store, type SessionEvent, type ToolEvent } from '../store/store.ts';
 import { evaluate } from '../watchdog/index.ts';
 import { parseHookInput, renderHookOutput, type HookInput, type ToolCall } from './adapter.ts';
@@ -18,7 +19,19 @@ import { parseHookInput, renderHookOutput, type HookInput, type ToolCall } from 
 const CTX_SAMPLE_EVERY = 20;
 const OWN_COMMAND = /foldlens(?:\.mjs)?["']?\s+(read|search|exec|batch|ledger|handoff|xray|checkpoint|doctor|bench)\b/;
 const BATCH_COMMAND = /^(?:node(?:\.exe)? )?(?:"[^"]*foldlens(?:\.mjs)?"|'[^']*foldlens(?:\.mjs)?'|[^\s"'|;&]*foldlens(?:\.mjs)?) batch\b/;
-const VIEW_COMMAND = /^(?:cat|bat|head|tail|sed -n|less|nl)\s/;
+/** Many MCP servers, blender-mcp among them, report a failure as an ordinary result. */
+const MCP_ERROR = /^Error\b[^\n]{0,80}:/;
+const VIEW_COMMAND = /^(?:cat|bat|head|tail|sed -n|less|nl|Get-Content|gc|type)\s/i;
+
+const UNWRAP_MIN_SAVED = 200;
+const DATA_GENERIC_MIN = 16_384;
+const DATA_LINE = /^\s*(?:"[^"]*": ?.*|[[\]{}]+,?|-?[\d.e+-]+,?|"[^"]*",?)$/;
+/** Mostly the lines of an indented JSON document, whatever is printed around it. */
+const looksLikeData = (text: string): boolean => {
+  const lines = text.split('\n');
+  return lines.filter((l) => DATA_LINE.test(l)).length > lines.length * 0.7;
+};
+const SPECIFIC: FolderName[] = FOLDERS.map((f) => f.name).filter((n) => n !== 'generic');
 
 /** Read-tool folding is opt-in by file type: anything the agent may be about to edit passes through. */
 const READ_RULES: { ext: RegExp; min: number; allow: FolderName[] }[] = [
@@ -48,13 +61,80 @@ function sampleContext(transcriptPath: string | undefined): number | undefined {
 }
 
 function fold(call: ToolCall, signature: string, command: string | undefined, cfg: Config, store: Store, recall: (id: string) => string): FoldResult | null {
-  if (!call.replaceable || call.text === null || byteLen(call.text) < cfg.thresholdBytes) return null;
+  if (!call.replaceable || call.kind === 'own' || call.text === null || byteLen(call.text) < cfg.thresholdBytes) return null;
   if (command && OWN_COMMAND.test(command)) return null;
+  // An answer or a dump that Claude asked for is not noise: a head and a tail would lose it and cost another call.
+  const generic = byteLen(call.text) >= DATA_GENERIC_MIN || (call.kind !== 'mcp' && !looksLikeData(call.text));
   const base = { text: call.text, signature, command, filePath: call.filePath, nativeBytes: call.nativeBytes, persisted: call.persisted, recall };
-  if (call.kind !== 'read') return foldAndArchive(base, cfg, store);
+  if (call.kind !== 'read') return foldAndArchive({ ...base, ...(generic ? {} : { allow: SPECIFIC }) }, cfg, store);
   const path = call.filePath ?? '';
   const rule = isSourceFile(path) ? undefined : READ_RULES.find((r) => r.ext.test(path));
   return rule ? foldAndArchive({ ...base, minBytes: rule.min, allow: rule.allow }, cfg, store) : null;
+}
+
+interface Repeat {
+  /** Id of the full output, for any result that may be compared. */
+  src?: string;
+  /** Hash of the view, if this result is shown in full or as a fold and can serve as a base. */
+  view?: string;
+  /** The shortened text, if an earlier result is close enough. */
+  shown?: { id: string; text: string };
+}
+
+const comparable = (text: string): string => splitJson(cleanTerminal(text));
+
+/** What Claude is about to see, if it may be compared at all. */
+function viewOf(call: ToolCall, command: string | undefined, own: string | undefined, folded: FoldResult | null, store: Store): View | null {
+  if (folded) return { text: withoutHeaders(folded.text), id: folded.id, folded: true, size: folded.bytes };
+  if (!call.replaceable || call.persisted || call.text === null || byteLen(call.text) > MAX_VIEW_BYTES) return null;
+  if (call.kind === 'read') {
+    const path = call.filePath ?? '';
+    if (isSourceFile(path) || !READ_RULES.some((r) => r.ext.test(path))) return null;
+  }
+  if (own !== undefined && own !== 'exec') return null;
+  if (command !== undefined && showsSource(command)) return null;
+  // The view shows a secret as it is, the stored copy cannot: a change in it would go unnoticed.
+  if (redact(call.text) !== call.text) return null;
+  const text = comparable(call.text);
+  // `foldlens exec` has folded and archived its output itself, right below the exit code.
+  const inner = own === 'exec' || call.kind === 'own' ? /^\[exit \d+\]\n(?:\[[^\n]*\]\n)?\[FoldLens (fl_[a-f0-9]{12})\]/.exec(text)?.[1] : undefined;
+  if (inner && store.getArchive(inner) !== null) return { text: withoutHeaders(text), id: inner, folded: true, size: call.nativeBytes };
+  return { text, id: archiveId(call.text), folded: false, size: call.nativeBytes };
+}
+
+/** False only if the conversation was rewound to before that result. */
+function inContext(event: ToolEvent, input: HookInput): boolean {
+  if (!event.u || !input.transcriptPath || input.agentId) return true;
+  return onCurrentBranch(parseJsonl<TranscriptLine>(readTail(input.transcriptPath, 4 << 20)), event.u);
+}
+
+function repeat(input: HookInput, call: ToolCall, signature: string, command: string | undefined, own: string | undefined, folded: FoldResult | null, history: SessionEvent[], cfg: Config, store: Store, recall: (id: string) => string): Repeat {
+  if (cfg.repeatWindow === 0) return {};
+  const now = viewOf(call, command, own, folded, store);
+  if (!now || (!now.folded && now.size < cfg.repeatMinBytes)) return {};
+  const agent = input.agentId ? shortHash(input.agentId) : undefined;
+  const { same, last } = findBase(history, { signature, id: now.id, agent, t: Date.now() }, cfg.repeatWindow);
+  const base = same ?? last;
+  const key = `repeat ${signature}`;
+  if (base && repeatsWelcome(store.guardEvents(), key) && inContext(base.event, input)) {
+    const r = { now, base, recall: recall(now.id) };
+    let text = same ? samePointer(r) : null;
+    // The changes in a list of changes cannot be read.
+    if (!same && !/\bgit (?:diff|show|log|stash)\b/.test(command ?? '') && !/^diff --git /m.test(now.text)) {
+      if (now.folded) {
+        const full = [base.event.src!, now.id].map((id) => store.getArchive(id));
+        if (full.every((x) => x !== null && x.length <= MAX_DIFF_BYTES)) text = listChanges(r, comparable(full[0]!), comparable(full[1]!));
+      }
+      const before = text === null ? store.getView(base.event.v!) : null;
+      if (before !== null) text = listChanges(r, before, now.text, now.folded);
+    }
+    if (text !== null) {
+      if (!now.folded) store.putArchive(call.text!, { folder: 'repeat', s: signature });
+      store.appendGuard({ e: 'fold', t: Date.now(), id: now.id, s: key });
+      return { src: now.id, shown: { id: now.id, text } };
+    }
+  }
+  return { src: now.id, view: store.putView(now.text) };
 }
 
 function onToolResult(input: HookInput, call: ToolCall, cfg: Config, store: Store, projectDir: string): string {
@@ -74,13 +154,30 @@ function onToolResult(input: HookInput, call: ToolCall, cfg: Config, store: Stor
     // The original output still reaches Claude; only the saving is lost.
     store.logError('fold', error);
   }
+  const history = store.events(input.sessionId);
+  let again: Repeat = {};
+  try {
+    if (!batch) again = repeat(input, call, signature, command, own, folded, history, cfg, store, recall);
+  } catch (error) {
+    store.logError('repeat', error);
+  }
+  const shown = again.shown ? { ...again.shown, bytes: byteLen(again.shown.text), folder: 'repeat' } : folded;
+  // Out of its JSON wrapper the same text is shorter, with nothing left out.
+  let plain: string | undefined;
+  if (!shown && call.unwrapped && call.replaceable && !call.persisted && call.text !== null && call.nativeBytes - byteLen(call.text) >= UNWRAP_MIN_SAVED) {
+    try {
+      store.putArchive(call.text, { folder: 'unwrapped', s: signature });
+      plain = call.text;
+    } catch (error) {
+      store.logError('unwrap', error);
+    }
+  }
 
   const text = call.text ?? '';
   // Reports about failures (ledger, xray, …) are not failures.
   const isView = command !== undefined && (VIEW_COMMAND.test(signature) || (own !== undefined && own !== 'exec'));
-  const failed = call.failed || batch?.failed === true || ((call.kind === 'bash' || call.kind === 'own') && !isView && looksFailed(text));
+  const failed = call.failed || batch?.failed === true || ((call.kind === 'bash' || call.kind === 'own') && !isView && looksFailed(text)) || (call.kind === 'mcp' && MCP_ERROR.test(text));
   const file = call.filePath ?? (isView && !failed && own === undefined ? signature : undefined);
-  const history = store.events(input.sessionId);
   const sampledRecently = history.slice(-CTX_SAMPLE_EVERY).some((e) => e.e === 'tool' && e.ctx !== undefined);
   const ctx = sampledRecently ? undefined : sampleContext(input.transcriptPath);
   const ec = failed ? errorClass(text) : undefined;
@@ -92,12 +189,16 @@ function onToolResult(input: HookInput, call: ToolCall, cfg: Config, store: Stor
     ok: !failed,
     raw: byteLen(text) || call.nativeBytes,
     nat: call.nativeBytes,
-    out: folded?.bytes ?? call.nativeBytes,
+    out: shown?.bytes ?? (plain === undefined ? call.nativeBytes : byteLen(plain)),
     ...(failed && !call.interrupted ? { h: batch?.hash ?? errorHash(redact(text), signature) } : {}),
     ...(file && text !== '' && !call.editKey ? { c: shortHash(text) } : {}),
     ...(call.editKey ? { eh: shortHash(call.editKey) } : {}),
     ...(file ? { f: file } : {}),
-    ...(folded ? { id: folded.id, fd: folded.folder } : {}),
+    ...(shown ? { id: shown.id, fd: shown.folder } : {}),
+    ...(input.agentId ? { ag: shortHash(input.agentId) } : {}),
+    ...(again.view ? { v: again.view } : {}),
+    ...(again.src ? { src: again.src, ...(input.toolUseId ? { u: input.toolUseId.slice(0, 64) } : {}) } : {}),
+    ...(again.shown ? { rp: 1 as const } : {}),
     ...(ec ? { ec } : {}),
     ...(ctx !== undefined ? { ctx } : {}),
   };
@@ -113,12 +214,14 @@ function onToolResult(input: HookInput, call: ToolCall, cfg: Config, store: Stor
   }
   const quota = store.alertCount(input.sessionId) < cfg.maxAlertsPerSession;
   let advice = (quota ? evaluate(events, cfg, dead) : null) as { key: string; kind: string; text: string } | null;
-  if (quota && !advice && call.failed && command && /\[\d+ characters truncated\]/.test(text) && !events.some((e) => e.e === 'alert' && e.kind === 'hint')) {
+  // In a worktree of its own the session's MCP servers still run in the main checkout: fl_exec would test the wrong files.
+  const sameTree = runningAsDropIn(projectDir) || input.cwd === undefined || (inside(projectDir, real(input.cwd)) && !real(input.cwd).replaceAll('\\', '/').includes('/.claude/worktrees/'));
+  if (quota && !advice && sameTree && call.failed && command && /\[\d+ characters truncated\]/.test(text) && !events.some((e) => e.e === 'alert' && e.kind === 'hint')) {
     const how = runningAsDropIn(projectDir) ? `\`node ${DROPIN_FILE} exec -- <command>\`` : 'the fl_exec tool';
     advice = { key: 'hint:truncated', kind: 'hint', text: `FoldLens: Claude Code cut the middle out of this failed output. Running it through ${how} returns every failure with the noise folded.` };
   }
   if (advice) store.appendEvent(input.sessionId, { e: 'alert', t: Date.now(), k: advice.key, kind: advice.kind, bytes: byteLen(advice.text) });
-  return renderHookOutput(input.event, { updated: folded ? call.rebuild(folded.text) : undefined, context: advice?.text });
+  return renderHookOutput(input.event, { updated: shown ? call.rebuild(shown.text) : plain === undefined ? undefined : call.rebuild(plain), context: advice?.text });
 }
 
 /** Optional and advisory only: never allows, denies or rewrites a call. Not registered by default. */
@@ -186,6 +289,7 @@ export function handleHook(raw: string): string {
       case 'SessionStart': {
         if (input.source !== 'compact') {
           if (config.retentionDays > 0) store.prune(config.retentionDays);
+          store.pruneViews();
           return '';
         }
         store.appendEvent(input.sessionId, { e: 'compact', t: Date.now() });

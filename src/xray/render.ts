@@ -2,7 +2,7 @@ import { fmtBytes, fmtTokens, sanitizeInline } from '../core/text.ts';
 import type { Report } from './analyze.ts';
 
 const NAMES: Record<string, string> = {
-  bash_output: 'Bash output',
+  bash_output: 'Shell output',
   file_reads: 'File reads',
   '3d_assets_structured': '3D/JSON assets',
   retry_loops: 'Retry loops',

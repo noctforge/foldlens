@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { latestTodos, readTranscriptEnds } from '../checkpoint/index.ts';
 import { replaceFile } from '../core/platform.ts';
 import { redact } from '../core/redact.ts';
-import { byteLen, sanitizeInline } from '../core/text.ts';
+import { byteLen, sanitizeInline, SHELL_TOOL } from '../core/text.ts';
 import { humanText, type TranscriptLine } from '../core/transcript.ts';
 import { describeAttempts, openDeadEnds } from '../ledger/index.ts';
 import { ignoreSelf, type DeadEnd, type SessionEvent, type Store, type ToolEvent } from '../store/store.ts';
@@ -48,7 +48,7 @@ const CHECK = /\b(?:test|tests|pytest|jest|vitest|build|lint|check|typecheck|tsc
 function passingChecks(tools: ToolEvent[]): string[] {
   const latest = new Map<string, { ok: boolean; at: number }>();
   tools.forEach((e, at) => {
-    if ((e.n !== 'Bash' && !e.n.includes('fl_exec')) || !CHECK.test(e.s)) return;
+    if ((!SHELL_TOOL.test(e.n) && !e.n.includes('fl_exec')) || !CHECK.test(e.s)) return;
     latest.delete(e.s);
     latest.set(e.s, { ok: e.ok, at });
   });

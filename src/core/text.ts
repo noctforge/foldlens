@@ -113,14 +113,19 @@ export function sanitizeInline(s: string, max = 100): string {
   return truncate(s.replace(/[\x00-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2066-\u2069<>`]+/g, ' ').replace(/\s+/g, ' ').trim(), max);
 }
 
+/** On Windows Claude Code runs commands with its PowerShell tool by default, elsewhere with Bash. */
+export const SHELL_TOOL = /^(?:Bash|PowerShell)$/;
+
 const OWN_EXEC = /^.*?foldlens(?:\.mjs)?["']?\s+exec\s+(?:--timeout[=\s]\S+\s+)?--\s+/s;
 
 /** Stable key for "the same command": used by the watchdog and the anti-retry guard. */
 export function commandSignature(command: string): string {
   let c = command.replace(OWN_EXEC, '').replace(/\s+/g, ' ').trim();
-  c = c.replace(/^(?:cd (?:"[^"]*"|'[^']*'|\S+) ?(?:&&|;) ?)+/, '');
+  c = c.replace(/^(?:(?:cd|Set-Location|Push-Location)(?: -(?:Literal)?Path)? (?:"[^"]*"|'[^']*'|\S+?) ?(?:&&|;) ?)+/i, '');
   c = c.replace(/^(?:[A-Za-z_]\w*=(?:"[^"]*"|'[^']*'|\S*) )+/, '');
-  c = c.replace(/ ?2>&1/g, '').replace(/(?: ?\| ?(?:tail|head)(?: -n)? ?-?\d*)+$/, '').trim();
+  // PowerShell: `$env:CI = '1'; & npm test *>&1 | Select-Object -Last 40` is `npm test` too.
+  c = c.replace(/^(?:\$[\w:]+ ?= ?(?:"[^"$]*"|'[^']*'|[\w.$-]+) ?; ?)+/, '').replace(/^& ?(?=\S)/, '');
+  c = c.replace(/ ?[2*]>&1/g, '').replace(/(?: ?\| ?(?:(?:tail|head)(?: -n)? ?-?\d*|(?:Select-Object|select) -(?:Last|First) \d+|Out-String(?: -Width \d+)?))+$/i, '').trim();
   const masked = c.replace(/\d+/g, '#');
   return masked.length <= 120 ? masked : `${masked.slice(0, 107)}~${shortHash(masked)}`;
 }
@@ -134,15 +139,25 @@ const lastStage = (command: string): string =>
 
 /** The agent deliberately picked these lines, so a generic head/tail fold would hide the answer. */
 export function isTargetedSelection(command: string): boolean {
-  return /^(?:sudo )?(?:grep|egrep|rg|ag|ack|head|tail|sed|awk|cut|jq|yq|wc|git (?:grep|blame|show [^|]*:))\b/.test(lastStage(command));
+  const stage = lastStage(command);
+  return (
+    /^(?:sudo )?(?:grep|egrep|rg|ag|ack|head|tail|sed|awk|cut|jq|yq|wc|git (?:grep|blame|show [^|]*:))\b/.test(stage) ||
+    /^(?:Select-String|sls|findstr|Select-Object|select|Where-Object|where|\?|Measure-Object|(?:Get-Content|gc)\b.* -(?:Tail|TotalCount|Head|First|Last))(?:\s|$)/i.test(stage)
+  );
 }
 
 /** `cat src/app.ts` and friends: source code is never folded. */
 export function isSourceView(command: string): boolean {
   const stage = command.split(/&&|;|\n/).filter((p) => p.trim() !== '').at(-1)?.split(/\|(?!\|)/)[0]?.trim() ?? '';
-  if (!/^(?:sudo )?(?:cat|bat|batcat|nl|less|more|head|tail|sed|awk|git show)\b/.test(stage)) return false;
-  return stage.split(/\s+/).slice(1).some((a) => isSourceFile(a.replace(/^["']|["']$/g, '')));
+  const call = /^\$?\(*\s*\[(?:System\.)?IO\.File\]::ReadAll(?:Text|Lines)\(/i.exec(stage)?.[0];
+  if (!call && !/^(?:sudo )?(?:cat|bat|batcat|nl|less|more|head|tail|sed|awk|git show)\b/.test(stage) && !/^\(*(?:\$\w+ ?= ?)?\(*(?:Get-Content|gc|type|cat)\s/i.test(stage)) return false;
+  const args = call ? [stage.slice(call.length)] : stage.split(/\s+/).slice(1);
+  // `(Get-Content "a.ts")[0..40]`: what follows the closing quote or bracket is not part of the name.
+  return args.some((a) => a.split(',').some((x) => isSourceFile(x.replace(/^["'(]+/, '').replace(/["')].*$/, ''))));
 }
+
+/** The same for any part of a compound command, also behind `foldlens exec --`. */
+export const showsSource = (command: string): boolean => command.replace(OWN_EXEC, '').split(/&&|\|\||[;|\n]/).some(isSourceView);
 
 /** Short lines as they are; long ones as windows around each match, so minified text stays searchable. */
 export function excerpt(line: string, needles: string[], max = 600): string {

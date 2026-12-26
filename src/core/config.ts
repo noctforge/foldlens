@@ -13,6 +13,10 @@ export interface Config {
   expandRateLimit: number;
   /** Folds of one signature needed before the expand rate means anything. */
   expandMinFolds: number;
+  /** Results at least this large are compared with earlier ones, so that a repeat costs only its changes. */
+  repeatMinBytes: number;
+  /** How many tool calls back the earlier result may be. 0 turns the comparison off. */
+  repeatWindow: number;
   loopThreshold: number;
   loopWindow: number;
   /** Tool calls before the same advisory may repeat. */
@@ -34,6 +38,8 @@ export const DEFAULTS: Readonly<Config> = Object.freeze({
   maxInputBytes: 8 * 1024 * 1024,
   expandRateLimit: 0.35,
   expandMinFolds: 3,
+  repeatMinBytes: 1024,
+  repeatWindow: 60,
   loopThreshold: 3,
   loopWindow: 20,
   alertCooldown: 25,
@@ -54,6 +60,8 @@ const RANGES: Record<keyof Config, [number, number]> = {
   maxInputBytes: [4096, 64 * 1024 * 1024],
   expandRateLimit: [0, 1],
   expandMinFolds: [1, 1000],
+  repeatMinBytes: [1024, 1e8],
+  repeatWindow: [0, 200],
   loopThreshold: [2, 100],
   loopWindow: [2, 200],
   alertCooldown: [1, 1e5],
