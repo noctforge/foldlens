@@ -261,8 +261,8 @@ test('Windows: a file that is open elsewhere is replaced once it is free', onWin
   const target = join(dir, 'state.json');
   writeFileSync(target, 'old');
   writeFileSync(`${target}.tmp`, 'new');
-  // PowerShell holds the file without sharing it, reports that, and lets go after 200 ms.
-  const script = `$f=[IO.File]::Open('${target}','Open','Read','None'); [IO.File]::WriteAllText('${target}.held',''); Start-Sleep -Milliseconds 200; $f.Close()`;
+  // PowerShell holds the file without sharing it, reports that, and lets go after 150 ms. No cmdlet: loading one takes longer than that.
+  const script = `$f=[IO.File]::Open('${target}','Open','Read','None'); [IO.File]::WriteAllText('${target}.held',''); [Threading.Thread]::Sleep(150); $f.Close()`;
   spawnSync('cmd.exe', ['/d', '/c', 'start', '/b', 'powershell', '-NoProfile', '-Command', script], { stdio: 'ignore' });
   for (let i = 0; i < 200 && !existsSync(`${target}.held`); i++) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
   assert.ok(existsSync(`${target}.held`));

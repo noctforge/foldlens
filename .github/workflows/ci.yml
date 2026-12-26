@@ -58,7 +58,7 @@ jobs:
           node .claude/hooks/foldlens/foldlens.mjs ledger add --note why -- make render
           node .claude/hooks/foldlens/foldlens.mjs handoff --goal ship
           test "$(wc -c < .foldlens/STATE.md)" -le 2048
-      # The commands from the README, in the PowerShell that ships with Windows 11.
+      # The commands from the README, in the PowerShell that ships with Windows 11. The package is this commit, not main.
       - name: README commands, from Windows PowerShell 5.1
         if: runner.os == 'Windows'
         shell: powershell
@@ -70,7 +70,7 @@ jobs:
           Set-Location $repo
           git init --quiet
           git config core.autocrlf true
-          npx.cmd --yes "$env:RUNNER_TEMP\$pack" init-cloud --claude-md
+          npx.cmd --yes --package "$env:RUNNER_TEMP\$pack" foldlens init-cloud --claude-md
           Check ($LASTEXITCODE -eq 0) 'init-cloud'
           node .claude/hooks/foldlens/foldlens.mjs doctor
           Check ($LASTEXITCODE -eq 0) 'doctor'
