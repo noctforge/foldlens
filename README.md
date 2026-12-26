@@ -100,11 +100,11 @@ On older versions: `/plugin marketplace add vn230804-a11y/foldlens`, then `/plug
 Cloud sessions ignore plugins installed on your computer and only load what is committed to the repo. In the repo you work on:
 
 ```bash
-npx --yes github:vn230804-a11y/foldlens init-cloud
-git add .claude .gitignore && git commit -m "Add FoldLens hooks" && git push
+npx --yes github:vn230804-a11y/foldlens init-cloud --claude-md
+git add .claude .gitignore CLAUDE.md && git commit -m "Add FoldLens hooks" && git push
 ```
 
-This adds one self-contained file and merges the hook entries into `.claude/settings.json`; your own settings and hooks stay. Add `--dry-run` to look first. From a phone, ask Claude in a cloud session on that repo to run these commands; sessions started after the merge pick the hooks up.
+This adds one self-contained file and merges the hook entries into `.claude/settings.json`; your own settings and hooks stay. The optional `--claude-md` also adds a short note to `CLAUDE.md`, so that Claude runs heavy commands (tests, renders, builds) through `foldlens.mjs exec --` on its own. Add `--dry-run` to look first. From a phone, ask Claude in a cloud session on that repo to run these commands; sessions started after the merge pick the hooks up.
 
 In the morning, ask in the same session: *run `node .claude/hooks/foldlens/foldlens.mjs xray`*.
 
@@ -155,6 +155,9 @@ In the morning, ask in the same session: *run `node .claude/hooks/foldlens/foldl
 | Control: 2KB output | 2.2k | 2.2k | 0 | 0 | 0% |
 | **Total** | 139k | 6.4k | 6.7k | 6.7k | **-91%** |
 
+**-91% applies to these noisy tool outputs only, not to your whole subscription.**
+Your replies, Claude's own output and the fixed system prompt cost the same as before, so the total saving is smaller.
+
 - The size columns are arithmetic on real folds. The retry columns are a **model**: one extra turn if the problem is not visible, and one after 20% of folds.
 - These are worst-case noisy outputs. A session that is mostly edits and conversation will save far less; run X-Ray to see your own mix.
 - **Loop breaker:** ten identical failing calls bring exactly one note, at the third.
@@ -167,7 +170,7 @@ Folding takes a few milliseconds on typical output; the hook adds about 50ms per
 | | |
 |---|---|
 | `foldlens xray [path]` | quota report; `--json`, `--md`, `--sample` |
-| `foldlens init-cloud` | add the hooks to this repo; `--dry-run` |
+| `foldlens init-cloud` | add the hooks to this repo; `--claude-md`, `--dry-run` |
 | `foldlens doctor` | check Node, search, latency, config |
 | `foldlens exec -- npm test` | run a command and fold its output, failures included |
 | `foldlens read ID`, `foldlens search TEXT` | recall archived output |

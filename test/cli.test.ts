@@ -7,7 +7,7 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { before, test, type TestContext } from 'node:test';
 import { failingOutput, objMesh, testRun } from '../src/bench/fixtures.ts';
-import { mergeSettings } from '../src/cli/init-cloud.ts';
+import { CLAUDE_MD_SNIPPET, mergeClaudeMd, mergeSettings } from '../src/cli/init-cloud.ts';
 import { TOOLS } from '../src/mcp/server.ts';
 import { tempDir } from './helpers.ts';
 
@@ -82,6 +82,39 @@ test('init-cloud: dry run writes nothing; real run installs a working zero-depen
 
   // The plugin copy stands down where the drop-in is installed, so nothing runs twice.
   assert.equal(s.run(['hook'], bashEvent(s.repo, objMesh())).stdout, '');
+});
+
+test('init-cloud --claude-md: opt-in, keeps existing text, idempotent, and the command works', (t) => {
+  const s = sandbox(t);
+  const file = join(s.repo, 'CLAUDE.md');
+  const mine = '# My project\n\nPrices are in $& and $1.';
+  writeFileSync(file, mine);
+  const hint = s.run(['init-cloud']);
+  assert.match(hint.stdout, /run again with --claude-md/);
+  assert.equal(readFileSync(file, 'utf8'), mine, 'untouched without the flag');
+  assert.match(s.run(['init-cloud', '--claude-md', '--dry-run']).stdout, /merge {2}CLAUDE\.md/);
+  assert.equal(readFileSync(file, 'utf8'), mine, 'untouched by a dry run');
+
+  assert.match(s.run(['init-cloud', '--claude-md']).stdout, /git add \.claude \.gitignore CLAUDE\.md/);
+  const once = readFileSync(file, 'utf8');
+  assert.equal(once, `${mine}\n\n${CLAUDE_MD_SNIPPET}\n`);
+  assert.match(s.run(['init-cloud', '--claude-md']).stdout, /keep {3}CLAUDE\.md/);
+  assert.equal(readFileSync(file, 'utf8'), once);
+  assert.equal(mergeClaudeMd(once.replace('Noisy commands', 'Old title')), once, 'an older block is refreshed in place');
+  assert.throws(() => mergeClaudeMd('<!-- foldlens:start -->\nno end'), /damaged/);
+
+  // Run the command exactly as the snippet spells it, with a harmless program.
+  const line = /^ {4}node (\S+) exec -- npm test$/m.exec(once)!;
+  assert.match(s.run(['exec', '--', process.execPath, '-e', 'console.log("ran")'], '', join(s.repo, line[1]!)).stdout, /\[exit 0\]\nran/);
+});
+
+test('init-cloud --claude-md: uses .claude/CLAUDE.md if that is what the project has', (t) => {
+  const s = sandbox(t);
+  mkdirSync(join(s.repo, '.claude'));
+  writeFileSync(join(s.repo, '.claude/CLAUDE.md'), 'rules\n');
+  assert.equal(s.run(['init-cloud', '--claude-md']).status, 0);
+  assert.equal(existsSync(join(s.repo, 'CLAUDE.md')), false);
+  assert.ok(readFileSync(join(s.repo, '.claude/CLAUDE.md'), 'utf8').startsWith('rules\n\n<!-- foldlens:start -->'));
 });
 
 test('init-cloud: refuses broken settings and symlinks, changes nothing', (t) => {
