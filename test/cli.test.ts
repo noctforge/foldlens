@@ -1,0 +1,185 @@
+/** Runs the built bundle, alone in a temp dir: what a bare cloud container would see. */
+import assert from 'node:assert/strict';
+import { spawn, spawnSync } from 'node:child_process';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { createInterface } from 'node:readline';
+import { fileURLToPath } from 'node:url';
+import { before, test, type TestContext } from 'node:test';
+import { failingOutput, objMesh, testRun } from '../src/bench/fixtures.ts';
+import { mergeSettings } from '../src/cli/init-cloud.ts';
+import { TOOLS } from '../src/mcp/server.ts';
+import { tempDir } from './helpers.ts';
+
+const DIST = fileURLToPath(new URL('../dist/foldlens.mjs', import.meta.url));
+before(() => assert.ok(existsSync(DIST), 'run "npm run build" before "npm test"'));
+
+function sandbox(t: TestContext, extraEnv: Record<string, string> = {}) {
+  const dir = tempDir(t);
+  const bundle = join(dir, 'foldlens.mjs');
+  copyFileSync(DIST, bundle);
+  const repo = join(dir, 'repo');
+  mkdirSync(repo);
+  // A minimal environment: no NODE_PATH, no inherited FoldLens or Claude settings.
+  const env: Record<string, string> = { PATH: process.env['PATH'] ?? '', HOME: dir, CLAUDE_PROJECT_DIR: repo, ...extraEnv };
+  const run = (args: string[], input = '', file = bundle) => spawnSync(process.execPath, [file, ...args], { cwd: repo, env, input, encoding: 'utf8' });
+  return { dir, repo, env, bundle, run };
+}
+const bashEvent = (repo: string, stdout: string, command = 'cat hero.obj'): string =>
+  JSON.stringify({ hook_event_name: 'PostToolUse', session_id: 's1', cwd: repo, tool_name: 'Bash', tool_input: { command }, tool_response: { stdout, stderr: '', interrupted: false, isImage: false } });
+
+test('bundle imports only node: built-ins', () => {
+  const src = readFileSync(DIST, 'utf8');
+  const specs = [...src.matchAll(/(?:^import .*? from |^import |import\()\s*["']([^"']+)["']/gm)].map((m) => m[1]!);
+  assert.ok(specs.length > 5);
+  for (const s of specs) assert.match(s, /^node:/);
+  assert.doesNotMatch(src, /fetch\(|node:https?|node:net|node:dgram|WebSocket/, 'no network code: zero telemetry');
+});
+
+test('init-cloud: dry run writes nothing; real run installs a working zero-dependency hook', (t) => {
+  const s = sandbox(t, { CLAUDE_CODE_REMOTE: 'true' });
+  const dry = s.run(['init-cloud', '--dry-run']);
+  assert.equal(dry.status, 0, dry.stderr);
+  assert.match(dry.stdout, /Dry run, nothing written/);
+  assert.equal(existsSync(join(s.repo, '.claude')), false);
+
+  mkdirSync(join(s.repo, '.claude'));
+  const mine = { permissions: { deny: ['Read(.env)'] }, hooks: { PostToolUse: [{ matcher: 'Edit', hooks: [{ type: 'command', command: 'npx prettier' }] }], Notification: [{ hooks: [] }] } };
+  writeFileSync(join(s.repo, '.claude/settings.json'), JSON.stringify(mine));
+  writeFileSync(join(s.repo, '.gitignore'), 'node_modules');
+  assert.equal(s.run(['init-cloud']).status, 0);
+  const settings = JSON.parse(readFileSync(join(s.repo, '.claude/settings.json'), 'utf8'));
+  assert.deepEqual(settings.permissions, mine.permissions);
+  assert.deepEqual(settings.hooks.Notification, mine.hooks.Notification);
+  assert.deepEqual(settings.hooks.PostToolUse[0], mine.hooks.PostToolUse[0]);
+  const hook = settings.hooks.PostToolUse[1].hooks[0];
+  assert.deepEqual([hook.command, hook.args], ['node', ['${CLAUDE_PROJECT_DIR}/.claude/hooks/foldlens/foldlens.mjs', 'hook']]);
+  assert.equal(readFileSync(join(s.repo, '.gitignore'), 'utf8'), 'node_modules\n.foldlens/\n');
+
+  const first = readFileSync(join(s.repo, '.claude/settings.json'), 'utf8');
+  assert.match(s.run(['init-cloud']).stdout, /keep {3}\.claude\/settings\.json/);
+  assert.equal(readFileSync(join(s.repo, '.claude/settings.json'), 'utf8'), first, 'idempotent');
+
+  // Exactly what the committed settings tell Claude Code to run.
+  const installed = hook.args[0].replace('${CLAUDE_PROJECT_DIR}', s.repo);
+  const r = s.run(['hook'], bashEvent(s.repo, objMesh()), installed);
+  assert.equal(r.status, 0);
+  assert.equal(r.stderr, '');
+  const text = JSON.parse(r.stdout).hookSpecificOutput.updatedToolOutput.stdout as string;
+  assert.match(text, /node \.claude\/hooks\/foldlens\/foldlens\.mjs read fl_[a-f0-9]{12}/);
+  assert.ok(existsSync(join(s.repo, '.foldlens/archive')));
+
+  // The recall command printed in the fold works as written, with and without SQLite.
+  const id = /fl_[a-f0-9]{12}/.exec(text)![0];
+  assert.match(s.run(['read', id, '--lines', '620-620'], '', installed).stdout, /v nan 0\.500 0\.250/);
+  assert.match(s.run(['search', 'HullPaint'], '', installed).stdout, new RegExp(id));
+  s.env['FOLDLENS_NO_SQLITE'] = '1';
+  assert.match(s.run(['search', 'HullPaint'], '', installed).stdout, new RegExp(id));
+  assert.match(s.run(['xray', join(s.repo, '.foldlens/sessions/s1.jsonl')], '', installed).stdout, /FoldLens X-Ray/);
+  const doctor = s.run(['doctor'], '', installed);
+  assert.equal(doctor.status, 0, doctor.stdout);
+  assert.match(doctor.stdout, /Cloud drop-in: installed/);
+
+  // The plugin copy stands down where the drop-in is installed, so nothing runs twice.
+  assert.equal(s.run(['hook'], bashEvent(s.repo, objMesh())).stdout, '');
+});
+
+test('init-cloud: refuses broken settings and symlinks, changes nothing', (t) => {
+  const s = sandbox(t);
+  mkdirSync(join(s.repo, '.claude'));
+  writeFileSync(join(s.repo, '.claude/settings.json'), '{ "hooks": ');
+  const r = s.run(['init-cloud']);
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /not valid JSON/);
+  assert.equal(existsSync(join(s.repo, '.claude/hooks')), false);
+
+  const s2 = sandbox(t);
+  symlinkSync(s2.dir, join(s2.repo, '.claude'));
+  assert.match(s2.run(['init-cloud']).stderr, /symlink/);
+  assert.throws(() => mergeSettings({ hooks: { Stop: 'x' } }), /must be an array/);
+});
+
+test('hook process: exit 0 and silence on garbage, multi-byte output intact', (t) => {
+  const s = sandbox(t);
+  for (const input of ['', 'garbage', '{"hook_event_name":"PostToolUse"}', '\u0000\u0001', bashEvent(s.repo, 'tiny')]) {
+    const r = s.run(['hook'], input);
+    assert.deepEqual([r.status, r.stdout, r.stderr], [0, '', ''], input.slice(0, 40));
+  }
+  const cyr = `${objMesh()}# сцена «герой»\n`;
+  assert.ok(JSON.parse(s.run(['hook'], bashEvent(s.repo, cyr)).stdout).hookSpecificOutput);
+});
+
+test('overnight loop through real processes: one advisory in ten calls', (t) => {
+  const s = sandbox(t);
+  const outs = Array.from({ length: 10 }, (_, i) =>
+    s.run(['hook'], JSON.stringify({ hook_event_name: 'PostToolUseFailure', session_id: 'n', cwd: s.repo, tool_name: 'Bash', tool_input: { command: 'node render.mjs' }, error: `Exit code 1\n${failingOutput(i)}` })).stdout,
+  );
+  assert.deepEqual(outs.map(Boolean), [false, false, true, false, false, false, false, false, false, false]);
+});
+
+test('exec: no shell, folded failure output, exit code and timeout kept', (t) => {
+  const s = sandbox(t);
+  writeFileSync(join(s.repo, 't.mjs'), `process.stdout.write(${JSON.stringify(testRun())}); process.exitCode = 3;`);
+  const r = s.run(['exec', '--', process.execPath, 't.mjs']);
+  assert.equal(r.status, 3);
+  assert.match(r.stdout, /^\[exit 3\]\n\[FoldLens fl_[a-f0-9]{12}\] test-runner/);
+  assert.match(r.stdout, /expected 0\.82 to be close to 0\.5/);
+
+  const payload = `$(touch pwned) \`touch pwned\` ; touch pwned "' \n | touch pwned`;
+  const echo = s.run(['exec', '--', process.execPath, '-e', 'console.log(process.argv[1])', payload]);
+  assert.ok(echo.stdout.includes(payload));
+  assert.equal(existsSync(join(s.repo, 'pwned')), false);
+  assert.match(s.run(['exec', '--', 'no-such-program-xyz']).stdout, /cannot start: ENOENT/);
+  assert.match(s.run(['exec', '--timeout', '1', '--', process.execPath, '-e', 'setInterval(()=>{},1e3)']).stdout, /timed out after 1s/);
+});
+
+test('MCP: five static tools, small schema, errors are results', async (t) => {
+  assert.deepEqual(TOOLS.map((x) => x.name), ['fl_exec', 'fl_search', 'fl_read', 'fl_checkpoint', 'fl_xray']);
+  assert.ok(JSON.stringify(TOOLS).length < 1400, `schema is ${JSON.stringify(TOOLS).length} bytes`);
+
+  const s = sandbox(t);
+  const child = spawn(process.execPath, [s.bundle, 'mcp'], { cwd: s.repo, env: s.env, stdio: ['pipe', 'pipe', 'inherit'] });
+  t.after(() => child.kill());
+  const waiting = new Map<number, (v: any) => void>();
+  createInterface({ input: child.stdout }).on('line', (l) => {
+    const m = JSON.parse(l);
+    waiting.get(m.id)?.(m);
+  });
+  let n = 0;
+  const rpc = (method: string, params: unknown = {}): Promise<any> => {
+    const id = ++n;
+    const p = new Promise((r) => waiting.set(id, r));
+    child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
+    return p;
+  };
+  const call = async (name: string, args: unknown = {}) => (await rpc('tools/call', { name, arguments: args })).result;
+
+  assert.equal((await rpc('initialize', { protocolVersion: '2025-06-18' })).result.protocolVersion, '2025-06-18');
+  child.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n');
+  const before = JSON.stringify((await rpc('tools/list')).result);
+  writeFileSync(join(s.repo, 'hero.obj'), objMesh());
+  const exec = await call('fl_exec', { cmd: process.execPath, args: ['-e', 'process.stdout.write(require("fs").readFileSync("hero.obj"))'] });
+  const id = /fl_[a-f0-9]{12}/.exec(exec.content[0].text)![0];
+  assert.match((await call('fl_read', { id, lines: '1-2' })).content[0].text, /mtllib hero\.mtl/);
+  assert.match((await call('fl_search', { query: 'Glass' })).content[0].text, new RegExp(id));
+  assert.match((await call('fl_checkpoint', { note: 'use fov 35' })).content[0].text, /saved/);
+  for (const [name, args] of [['fl_read', { id: '../../etc/passwd' }], ['fl_read', {}], ['fl_exec', { cmd: 'x', args: 'rm -rf /' }], ['nope', {}], ['fl_xray', {}]] as const) assert.equal((await call(name, args)).isError, true, name);
+  assert.equal((await rpc('bogus')).error.code, -32601);
+  assert.equal(JSON.stringify((await rpc('tools/list')).result), before, 'tool list never changes');
+});
+
+test('CLI: xray sample and fixture, bench, purge, help, unknown command', (t) => {
+  const s = sandbox(t);
+  assert.match(s.run(['xray', '--sample']).stdout, /FIX FIRST/);
+  const fixture = fileURLToPath(new URL('../fixtures/overnight-3d-session.jsonl', import.meta.url));
+  assert.equal(JSON.parse(s.run(['xray', fixture, '--json']).stdout).source, 'transcript');
+  assert.match(s.run(['xray']).stderr, /no session found/);
+  assert.match(s.run(['bench']).stdout, /\| Control: 2KB output \(hook\) \| 2\.0KB \| 2\.0KB \| 2\.0KB \| 0% \|/);
+  s.run(['hook'], bashEvent(s.repo, objMesh()));
+  assert.match(s.run(['purge', '--dry-run']).stdout, /would delete 1 archives/);
+  assert.match(s.run(['purge', '--older-than', '']).stderr, /needs a number/);
+  assert.match(s.run(['purge']).stdout, /deleted 1 archives/);
+  assert.match(s.run(['purge']).stdout, /nothing to delete/);
+  assert.equal(s.run(['nope']).status, 1);
+  assert.equal(s.run([]).status, 0);
+});

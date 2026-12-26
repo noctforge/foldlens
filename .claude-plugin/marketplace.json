@@ -1,0 +1,14 @@
+{
+  "name": "foldlens",
+  "description": "FoldLens: quota X-Ray and cache-safe output folding for Claude Code",
+  "owner": { "name": "FoldLens contributors" },
+  "plugins": [
+    {
+      "name": "foldlens",
+      "source": "./",
+      "description": "Quota X-Ray, first-sight output folding and an overnight loop breaker",
+      "category": "productivity",
+      "license": "MIT"
+    }
+  ]
+}
