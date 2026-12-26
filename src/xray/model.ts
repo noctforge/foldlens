@@ -3,7 +3,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { redact } from '../core/redact.ts';
 import { byteLen, commandSignature, errorHash, estimateTokens, looksFailed, shortHash } from '../core/text.ts';
-import { blocksOf, contextTokens, num, resultText, type TranscriptLine } from '../core/transcript.ts';
+import { blocksOf, contextTokens, humanText, num, resultText, type TranscriptLine } from '../core/transcript.ts';
 import { parseJsonl, type SessionEvent, type Store } from '../store/store.ts';
 
 export interface Item {
@@ -31,7 +31,20 @@ export interface Context {
   /** Tokens in the very first request: system prompt, tool schemas, CLAUDE.md, first message. */
   baseline: number;
   /** Per turn: billed output tokens, and visible bytes that stay in context. */
-  output: { turn: number; tokens: number; visibleBytes: number; usage: Record<string, unknown> }[];
+  output: Output[];
+  /** Turn numbers after which a person typed something. */
+  prompts: number[];
+}
+
+export interface Output {
+  turn: number;
+  tokens: number;
+  visibleBytes: number;
+  usage: Record<string, unknown>;
+  /** First and last transcript line of this request. */
+  start: number | undefined;
+  end: number | undefined;
+  model: string | undefined;
 }
 
 export interface Session {
@@ -57,11 +70,11 @@ export function isStructured(target: string, bytes: number, text?: string): bool
   return text !== undefined && bytes > 8192 && /^\s*[[{]/.test(text) && /[\]}]\s*$/.test(text);
 }
 
-const newContext = (name: string): Context => ({ name, turns: 0, items: [], compactions: [], baseline: 0, output: [] });
+const newContext = (name: string): Context => ({ name, turns: 0, items: [], compactions: [], baseline: 0, output: [], prompts: [] });
 
 export function parseTranscript(lines: TranscriptLine[], path = ''): Session {
   const contexts = new Map<string, Context>();
-  const messages = new Map<string, { ctx: Context; turn: number; usage: Record<string, unknown>; visible: number }>();
+  const messages = new Map<string, { ctx: Context; turn: number; usage: Record<string, unknown>; visible: number; start: number | undefined; end: number | undefined; model: string | undefined }>();
   const calls = new Map<string, { name: string; input: Record<string, unknown> }>();
   let start: number | undefined;
   let end: number | undefined;
@@ -87,9 +100,10 @@ export function parseTranscript(lines: TranscriptLine[], path = ''): Session {
       let m = messages.get(key);
       if (!m) {
         ctx.turns++;
-        m = { ctx, turn: ctx.turns, usage: {}, visible: 0 };
+        m = { ctx, turn: ctx.turns, usage: {}, visible: 0, start: time, end: time, model: l.message.model };
         messages.set(key, m);
       }
+      m.end = time ?? m.end;
       if (l.message.usage) m.usage = l.message.usage;
       for (const b of blocksOf(l)) {
         if (b.type === 'text') m.visible += byteLen(b.text ?? '');
@@ -98,6 +112,7 @@ export function parseTranscript(lines: TranscriptLine[], path = ''): Session {
         calls.set(b.id, { name: b.name ?? 'unknown', input: b.input ?? {} });
       }
     } else if (l.type === 'user') {
+      if (humanText(l) !== null) ctx.prompts.push(ctx.turns);
       for (const b of blocksOf(l)) {
         if (b.type !== 'tool_result') continue;
         const call = calls.get(b.tool_use_id ?? '') ?? { name: 'unknown', input: {} };
@@ -134,7 +149,7 @@ export function parseTranscript(lines: TranscriptLine[], path = ''): Session {
     usage.cacheWrite += num(u['cache_creation_input_tokens']);
     usage.output += num(u['output_tokens']);
     if (m.turn === 1) m.ctx.baseline = contextTokens(u);
-    m.ctx.output.push({ turn: m.turn, tokens: num(u['output_tokens']) || estimateTokens(m.visible), visibleBytes: m.visible, usage: u });
+    m.ctx.output.push({ turn: m.turn, tokens: num(u['output_tokens']) || estimateTokens(m.visible), visibleBytes: m.visible, usage: u, start: m.start, end: m.end, model: m.model });
   }
   const used = [...contexts.values()].filter((c) => c.turns > 0 || c.items.length > 0);
   return { source: 'transcript', path, id, start, end, contexts: used, usage, saved: null };

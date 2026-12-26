@@ -112,7 +112,7 @@ export function sanitizeInline(s: string, max = 100): string {
   return truncate(s.replace(/[\x00-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2066-\u2069<>`]+/g, ' ').replace(/\s+/g, ' ').trim(), max);
 }
 
-const OWN_EXEC = /^.*?foldlens(?:\.mjs)?["']?\s+exec\s+--\s+/s;
+const OWN_EXEC = /^.*?foldlens(?:\.mjs)?["']?\s+exec\s+(?:--timeout[=\s]\S+\s+)?--\s+/s;
 
 /** Stable key for "the same command": used by the watchdog and the anti-retry guard. */
 export function commandSignature(command: string): string {
