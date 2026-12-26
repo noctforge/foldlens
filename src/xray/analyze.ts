@@ -211,7 +211,7 @@ function recommend(burners: Burner[], categories: Report['categories'], loops: L
   if (read) advice.push({ units: units('file_reads'), text: `Read less at once: "${short(read.label)}" stayed in context about ${Math.round(read.avgTurnsHeld)} turns. Search first, then read a range.` });
   const base = top('session_baseline');
   if (base && share('session_baseline') > 0.15) advice.push({ units: units('session_baseline') * 0.5, text: `Trim the fixed overhead: ${Math.round(base.tokens / 1000)}k tokens were loaded before any work and re-read every turn (${pct('session_baseline')}). Disconnect unused MCP servers and shorten CLAUDE.md.` });
-  if (share('assistant_output') > 0.35) advice.push({ units: units('assistant_output') * 0.25, text: `Output is ${pct('assistant_output')} of the burn: ask for edits instead of whole-file rewrites, or lower the effort level for routine work.` });
+  if (share('assistant_output') > 0.35) advice.push({ units: units('assistant_output') * 0.25, text: `Output is ${pct('assistant_output')} of the burn: ask for edits instead of whole-file rewrites, and batch look-ups so that fewer turns think (details: foldlens xray --turns).` });
   const other = top('other_tools');
   if (other && share('other_tools') > 0.1) advice.push({ units: units('other_tools'), text: `Check the tool "${short(other.label)}": its results are ${pct('other_tools')} of the burn.` });
   return advice.sort((a, b) => b.units - a.units).slice(0, 3).map((a) => a.text);

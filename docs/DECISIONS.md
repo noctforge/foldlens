@@ -46,6 +46,31 @@ Consequences:
 - **Advice never quotes tool output.** `additionalContext` arrives as a system reminder, and promoting untrusted text there would be an injection path. Only a machine-shaped error class (`TypeError`, `TS2345`) is copied.
 - **`PreToolUse` is supported but not registered.** It would add a process start to every call for a second reminder.
 
+## Batch
+
+- **CLI only, no MCP tool.** The tool list is frozen, and cloud sessions have no MCP server anyway.
+- **Exit code 0 even if steps failed.** A non-zero exit would make Claude Code cut the text to 10KB. The first line names a failed step with its error hash, and the hook uses that for the watchdog and the ledger. It is believed only if the batch is the first program in the command.
+- **File steps are confined by real path**, so neither `..` nor a symlink leaves the root. `--root` can widen it, on the command line only and never from the spec. There is no such limit for programs: `exec` can read whatever the user can. Refusing `bash -c` keeps commands visible; it is not a sandbox.
+- **Patterns run under a V8 deadline** (`node:vm`, one second), because a pattern can backtrack for years.
+- **Redaction covers the whole file before it is sliced.** Lines from the middle of a private key do not look like one.
+- **File content is only cut at the end**, never in the middle. Program output may lose its middle, but not its error lines. If the archive cannot be written, nothing is cut.
+- **110 seconds for a whole batch** unless the spec asks for more: Claude Code stops a Bash call after 120.
+
+## Dead ends and handoff
+
+- **One small file per command and error**, replaced atomically, instead of a journal: a loop of thousands of failures cannot push other entries out. Two hooks racing on one entry can lose one count.
+- **Three identical failures make a dead end**, the same threshold as the watchdog. Red-green work with changing errors makes none. When the command succeeds, the entry is closed; a relapse reopens it with its history.
+- **Known dead ends are reported at the first repeat**, under the usual cooldown and session cap.
+- **Notes are the only free text in an advisory.** They come from `ledger add`, never from tool output, and are redacted, stripped of markup and cut to 200 characters.
+- **"Calls 38-51" counts tool calls.** Hooks do not see turns.
+- **`STATE.md` is a file, not an injection.** Nothing is added to a new session by itself. `PreCompact` refreshes the file only if it already exists.
+
+## Opus 5.6 at effort high
+
+- **`fl-probe` has no `effort` field.** The documented values are `low` to `max`; `inherit` is not one of them. Measured with 2.1.358: without the field, a subagent with `model: inherit` runs on the session's model at the session's effort. `CLAUDE_CODE_SUBAGENT_EFFORT` or `CLAUDE_CODE_SUBAGENT_MODEL` would change that.
+- **`omitClaudeMd: true`** is documented from 2.1.271. This one is taken from the documentation, not measured.
+- **No model or effort is written to settings**, in either direction.
+
 ## Checkpoint
 
 `PreCompact` cannot add context, so it writes the checkpoint and `SessionStart` with source `compact` returns it. On `startup` and `resume` nothing is injected. User constraints are found by keywords (English and Russian) and quoted verbatim; unusual phrasing can be missed, which is what `fl_checkpoint` notes are for.
@@ -58,9 +83,17 @@ Consequences:
 - Two categories were added to the original six: `session_baseline`, because the system prompt and tool schemas are often the largest single item, and `other_tools`.
 - A journal has no API usage, so one tool call stands in for one turn.
 
+### Turn audit (`xray --turns`)
+
+- **Weights are fixed**: the public Opus 5.6 prices divided by its cache-read price ($20, $8, $5, $4 and $0.20 per MTok give 100, 40, 25, 20 and 1). Sessions on other models are weighed the same and say so.
+- **A chain is five or more turns in a row that only look or check.** Parallel calls are one turn. Edits, prompts and compactions end a chain. The saving leaves out what a batch still has to write, but it assumes that no look-up depended on the one before, so it is an upper bound.
+- **A cache bust** is a drop of more than half of the cached prefix and at least 10k tokens, without a compaction. 54 minutes stands for the end of the one-hour cache.
+- **Context rot** compares cache reads above the threshold with a fresh window (first request plus 20k), less the cost of loading it. Quality loss in long contexts is not estimated.
+- The sections overlap and must not be added up.
+
 ## Security
 
-- `fl_exec` starts programs without a shell, but it still starts programs. It goes through Claude Code's permission prompt for that tool, and `Bash(...)` deny rules do not apply to it. Do not allow it blanket-wide if you rely on such rules.
+- `fl_exec` and `batch` start programs without a shell, but they still start programs. `fl_exec` goes through Claude Code's permission prompt for that tool, and `Bash(...)` deny rules do not apply to what either of them runs. `Read(...)` rules do not apply to the files a batch reads. Do not allow them blanket-wide if you rely on such rules.
 - Redaction is pattern based. It catches common formats, not every possible secret. The archive is created with owner-only permissions.
 - `foldlens.config.json` in a repo is untrusted: only known numeric keys within safe ranges are read.
 

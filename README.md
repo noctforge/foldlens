@@ -8,10 +8,11 @@ For Pro and Max users who hit the 5-hour or weekly limit, on a laptop and in ove
 
 Every turn re-reads the whole context. In a 100-turn session, a 50KB mesh dump at turn 5 is re-read on 95 later turns; the same dump at turn 90, on ten. Add a retry loop at 3 a.m. and the limit is gone by breakfast.
 
-FoldLens does two things about it:
+FoldLens does three things about it:
 
 1. **X-Ray** reads the session transcript and shows what burned the quota.
 2. **Hooks** fold noisy output once, before Claude first sees it, keep the full text for recall, and speak up when a session goes in circles.
+3. **Turn compression** puts many look-ups into one turn and remembers dead ends, for sessions that stay on Opus 5.6 at effort `high`.
 
 ## X-Ray
 
@@ -108,6 +109,53 @@ This adds one self-contained file and merges the hook entries into `.claude/sett
 
 In the morning, ask in the same session: *run `node .claude/hooks/foldlens/foldlens.mjs xray`*.
 
+## Turn Compression for Opus 5.6 `high`
+
+At effort `high`, shrinking tool output is not enough. By public API prices, one output or thinking token weighs as much as 100 tokens re-read from cache, and every extra turn pays for both. So v0.2 saves turns and leaves model and effort alone: nothing here lowers or configures either.
+
+```bash
+npx --yes github:noctforge/foldlens init-cloud --claude-md --high-mode --probe
+```
+
+- **`--high-mode`** adds a short block to `CLAUDE.md`: batch first, write a numeric verifier before iterating, check dead ends, hand off cleanly, no redundant re-runs.
+- **`--probe`** adds `.claude/agents/fl-probe.md`, a subagent for one huge inspection in a clean window. It inherits your model and your session's effort, and starts without `CLAUDE.md` (Claude Code 2.1.271 or later).
+
+**One batch instead of 10-15 turns.** `F` stands for `.claude/hooks/foldlens/foldlens.mjs`:
+
+```bash
+node $F batch <<'EOF'
+{"steps":[
+  {"type":"read_slice","path":"src/scene.ts","lines":"1-80"},
+  {"type":"read_slice","path":"src/shader.ts","match":"uniform|ior","context":2},
+  {"type":"stat_summary","paths":["public/hero.gltf","dist/app.js"]},
+  {"type":"glob_count","pattern":"src/**/*.ts"},
+  {"type":"exec","argv":["npm","test"],"timeout_s":90}
+]}
+EOF
+```
+
+The answer is one text of at most 12KB (`max_bytes`, up to 28000), with `fl_` ids for whatever was cut. A step that fails reports its error in place and the rest still run. File steps cannot leave the project. Programs start without a shell, one minute each by default.
+
+**Dead ends and handoff**
+
+```bash
+node $F ledger add --note "iorLevel is never set, the uniform is called ior" -- node render.mjs
+node $F ledger check -- node render.mjs
+node $F handoff --goal "Hero scene" --verified "camera path" --next "rename the uniform"
+```
+
+- The hooks record a command by themselves once it has failed the same way three times. If it fails that way again, even in a later session, Claude is told at once, with the count and your note.
+- `handoff` writes `.foldlens/STATE.md` (2KB at most): goal, what works, dead ends, active files, next step, archive ids. Start a fresh window with "Read .foldlens/STATE.md and continue". Git ignores the file, so for a new cloud session commit it with `git add -f`.
+
+**Which turns were wasted?** `xray --turns` weighs output and thinking (100x), cache writes (25x or 40x), fresh input (20x) and cache reads (1x), then lists chains of single look-ups, repeated dead ends, lost caches and turns above 200k of context.
+
+| 12 look-ups (`npm run bench`) | Turns | Output and thinking | Context re-read | Results written | Total |
+|---|---:|---:|---:|---:|---:|
+| One per turn | 12 | 618k | 734k | 89k | 1.4M |
+| One batch | 1 | 68k | 60k | 85k | 213k |
+
+**Read these numbers as a proxy.** The weights are API price ratios; how a subscription counts usage is not published. The table is a model of the best case (500 output tokens per turn, 60k of context, no look-up depending on another, none already made in parallel). Real savings depend on your workflow, and on Claude following the rules in `CLAUDE.md`. No live A/B test has been run.
+
 ## What the hooks do
 
 | Output | What Claude gets |
@@ -169,8 +217,11 @@ Folding takes a few milliseconds on typical output; the hook adds about 50ms per
 
 | | |
 |---|---|
-| `foldlens xray [path]` | quota report; `--json`, `--md`, `--sample` |
-| `foldlens init-cloud` | add the hooks to this repo; `--claude-md`, `--dry-run` |
+| `foldlens xray [path]` | quota report; `--turns`, `--json`, `--md`, `--sample` |
+| `foldlens batch [FILE]` | many look-ups and checks in one call, JSON from a file or stdin; `--root` |
+| `foldlens ledger add\|list\|check` | approaches that failed and must not be repeated |
+| `foldlens handoff` | write `.foldlens/STATE.md`; `--goal`, `--verified`, `--next`, `--new` |
+| `foldlens init-cloud` | add the hooks to this repo; `--claude-md`, `--high-mode`, `--probe`, `--dry-run` |
 | `foldlens doctor` | check Node, search, latency, config |
 | `foldlens exec -- npm test` | run a command and fold its output, failures included |
 | `foldlens read ID`, `foldlens search TEXT` | recall archived output |
@@ -184,6 +235,7 @@ Settings are optional: put a `foldlens.config.json` in the project root, for exa
 
 - Claude Code does not let hooks replace the output of **failed** commands. Use `fl_exec` or `foldlens exec --` for noisy failing builds; FoldLens suggests it once.
 - Cloud sessions load repo hooks only when they work on a single repository, and the archive disappears with the session's machine.
+- `batch`, like `exec`, starts the programs you name, and `Read(...)` or `Bash(...)` deny rules do not look inside it. Keep its permission prompt if you rely on such rules.
 - Redaction covers common secret formats, not every possible one.
 
 Why things are the way they are: [docs/DECISIONS.md](docs/DECISIONS.md).

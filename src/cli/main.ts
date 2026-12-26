@@ -1,20 +1,24 @@
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { renderBench, runLoop, runScenarios } from '../bench/bench.ts';
+import { EXAMPLE, MAX_SPEC_BYTES, parseSpec, runBatch } from '../batch/index.ts';
+import { renderBench, runBatchScenario, runLoop, runScenarios } from '../bench/bench.ts';
 import { overnightTranscript } from '../bench/fixtures.ts';
 import { checkpointFor } from '../checkpoint/index.ts';
 import { loadConfig } from '../core/config.ts';
 import { fmtBytes } from '../core/text.ts';
 import { VERSION } from '../core/version.ts';
-import { recallHint } from '../hooks/handlers.ts';
+import { handoff, STATE_FILE } from '../handoff/index.ts';
+import { recallHint, stateRecall } from '../hooks/handlers.ts';
 import { runHook } from '../hooks/run.ts';
+import { addDeadEnd, checkDeadEnd, listDeadEnds } from '../ledger/index.ts';
 import { serveMcp } from '../mcp/server.ts';
 import { projectDirFrom } from '../store/paths.ts';
 import { Store } from '../store/store.ts';
 import { analyze } from '../xray/analyze.ts';
 import { findTranscript, loadSession, parseTranscript } from '../xray/model.ts';
 import { renderMarkdown, renderText, toJson } from '../xray/render.ts';
+import { analyzeTurns, renderTurns, renderTurnsMarkdown, turnsToJson } from '../xray/turns.ts';
 import { doctor } from './doctor.ts';
 import { execFolded } from './exec.ts';
 import { CLAUDE_MD_SNIPPET, initCloud } from './init-cloud.ts';
@@ -22,9 +26,15 @@ import { readArchive, searchArchives } from './recall.ts';
 
 const HELP = `FoldLens ${VERSION}: quota X-Ray, output folding and loop breaker for Claude Code
 
-  foldlens xray [path] [--json|--md] [--sample]   where the quota went
-  foldlens init-cloud [--claude-md] [--dry-run]   add the hooks to this repo for cloud sessions;
-                                                  --claude-md also tells Claude when to use exec
+  foldlens xray [path] [--json|--md] [--sample]   where the quota went; --turns audits the turns
+  foldlens batch [FILE] [--root DIR]              run many look-ups and checks in one call (JSON on stdin)
+  foldlens ledger add|list|check                  approaches that failed and must not be repeated
+           add [--note TEXT] [--error TEXT] -- CMD    check -- CMD
+  foldlens handoff [--goal T] [--verified T] [--next T] [--new]   write .foldlens/STATE.md (2KB)
+  foldlens init-cloud [--dry-run]                 add the hooks to this repo for cloud sessions
+           --claude-md   tell Claude when to use exec
+           --high-mode   tell Claude how to save turns on Opus 5.6 at effort high
+           --probe       add the fl-probe subagent for huge one-off inspections
   foldlens doctor                                 check Node, search, hook latency, config
   foldlens bench                                  offline benchmark
   foldlens purge [--older-than DAYS] [--dry-run]  delete this project's archive
@@ -46,6 +56,24 @@ function bundlePath(): string | null {
   return existsSync(built) ? built : null;
 }
 
+async function readSpec(path: string | undefined): Promise<string> {
+  if (path === undefined || path === '-') {
+    if (process.stdin.isTTY) throw new Error(`usage: foldlens batch [FILE], or JSON on stdin. Example:\n${EXAMPLE}`);
+    // Not readFileSync: it holds everything a runaway writer sends, and fails with EAGAIN on a slow one.
+    const chunks: Buffer[] = [];
+    let n = 0;
+    for await (const chunk of process.stdin as AsyncIterable<Buffer>) {
+      n += chunk.length;
+      if (n > MAX_SPEC_BYTES) throw new Error(`the batch spec is larger than ${MAX_SPEC_BYTES / 1024}KB`);
+      chunks.push(chunk);
+    }
+    return Buffer.concat(chunks).toString('utf8');
+  }
+  const st = statSync(path);
+  if (!st.isFile() || st.size > MAX_SPEC_BYTES) throw new Error(`the batch spec must be a file of at most ${MAX_SPEC_BYTES / 1024}KB`);
+  return readFileSync(path, 'utf8');
+}
+
 async function main(argv: string[]): Promise<number> {
   const [command, ...rest] = argv;
   const projectDir = projectDirFrom();
@@ -54,21 +82,26 @@ async function main(argv: string[]): Promise<number> {
 
   switch (command) {
     case 'xray': {
-      const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { json: { type: 'boolean' }, md: { type: 'boolean' }, sample: { type: 'boolean' } } });
+      const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { json: { type: 'boolean' }, md: { type: 'boolean' }, sample: { type: 'boolean' }, turns: { type: 'boolean' } } });
       const session = values.sample ? parseTranscript(overnightTranscript(), '(built-in sample)') : loadSession(positionals[0], projectDir, store);
+      if (values.turns) {
+        const audit = analyzeTurns(session, config);
+        print(values.json ? turnsToJson(audit) : values.md ? renderTurnsMarkdown(audit) : renderTurns(audit));
+        return 0;
+      }
       const report = analyze(session, config);
       print(values.json ? toJson(report) : values.md ? renderMarkdown(report) : renderText(report));
       return 0;
     }
     case 'init-cloud': {
-      const { values } = parseArgs({ args: rest, options: { 'dry-run': { type: 'boolean' }, 'claude-md': { type: 'boolean' } } });
+      const { values } = parseArgs({ args: rest, options: { 'dry-run': { type: 'boolean' }, 'claude-md': { type: 'boolean' }, 'high-mode': { type: 'boolean' }, probe: { type: 'boolean' } } });
       const bundle = bundlePath();
       if (!bundle) throw new Error('dist/foldlens.mjs is missing: run "npm run build" first');
-      const plan = initCloud(projectDir, readFileSync(bundle), { dryRun: values['dry-run'] === true, claudeMd: values['claude-md'] === true });
+      const plan = initCloud(projectDir, readFileSync(bundle), { dryRun: values['dry-run'] === true, claudeMd: values['claude-md'] === true, highMode: values['high-mode'] === true, probe: values.probe === true });
       print(`${values['dry-run'] ? 'Dry run, nothing written' : 'Done'} in ${projectDir}`);
       for (const a of plan.actions) print(`  ${a}`);
       for (const w of plan.warnings) print(`  WARNING: ${w}`);
-      if (!values['claude-md']) print(`\nOptional: add this to CLAUDE.md so that Claude uses exec for heavy commands (or run again with --claude-md):\n\n${CLAUDE_MD_SNIPPET}`);
+      if (!values['claude-md'] && !values['high-mode']) print(`\nOptional: add this to CLAUDE.md so that Claude uses exec for heavy commands (or run again with --claude-md):\n\n${CLAUDE_MD_SNIPPET}`);
       if (!values['dry-run']) print(`\nNext: git add ${plan.files.join(' ')} && git commit -m "Add FoldLens hooks" && git push\nNew cloud sessions on this repo then load the hooks on their own.`);
       return 0;
     }
@@ -81,7 +114,7 @@ async function main(argv: string[]): Promise<number> {
       return failed ? 1 : 0;
     }
     case 'bench':
-      print(renderBench(runScenarios(config), runLoop(), config));
+      print(renderBench(runScenarios(config), runLoop(), config, await runBatchScenario()));
       return 0;
     case 'purge': {
       const { values } = parseArgs({ args: rest, options: { 'older-than': { type: 'string' }, 'dry-run': { type: 'boolean' } } });
@@ -120,6 +153,33 @@ async function main(argv: string[]): Promise<number> {
       const r = await execFolded({ cmd, args, cwd: process.cwd(), timeoutMs: seconds * 1000, cfg: config, store, recall: recallHint(projectDir, process.cwd()) });
       print(r.text);
       return r.code;
+    }
+    case 'batch': {
+      const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { root: { type: 'string' } } });
+      const root = values.root === undefined ? projectDir : realpathSync(values.root);
+      if (!statSync(root).isDirectory()) throw new Error('--root must be a folder');
+      const r = await runBatch(parseSpec(await readSpec(positionals[0])), { root, cfg: config, store, recall: recallHint(projectDir, process.cwd()) });
+      print(r.text);
+      // Failed steps are reported in the text. A non-zero exit would make Claude Code cut it to 10KB.
+      return 0;
+    }
+    case 'ledger': {
+      const [action, ...args] = rest;
+      const { values, positionals } = parseArgs({ args, allowPositionals: true, options: { note: { type: 'string' }, error: { type: 'string' } } });
+      const text = positionals.join(' ');
+      if (action === 'add') {
+        addDeadEnd(store, text, values);
+        print(`recorded. ${checkDeadEnd(store, text)}`);
+      } else if (action === 'list') print(listDeadEnds(store));
+      else if (action === 'check') print(checkDeadEnd(store, text));
+      else throw new Error('usage: foldlens ledger add [--note TEXT] [--error TEXT] -- CMD | list | check -- CMD');
+      return 0;
+    }
+    case 'handoff': {
+      const { values } = parseArgs({ args: rest, options: { goal: { type: 'string' }, next: { type: 'string' }, verified: { type: 'string', multiple: true }, new: { type: 'boolean' } } });
+      const { text } = handoff(projectDir, store, { goal: values.goal, next: values.next, verified: values.verified, fresh: values.new === true }, { transcriptPath: findTranscript(projectDir) ?? undefined, recall: stateRecall(projectDir) });
+      print(`${text}\nSaved to ${STATE_FILE} (${Buffer.byteLength(text)} bytes). In a fresh window start with: "Read ${STATE_FILE} and continue."\nGit ignores this file. For a new cloud session, commit it first: git add -f ${STATE_FILE}`);
+      return 0;
     }
     case 'checkpoint': {
       const { values } = parseArgs({ args: rest, options: { note: { type: 'string' } } });

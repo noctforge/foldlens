@@ -1,13 +1,15 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { Config } from '../core/config.ts';
+import { parseSpec, runBatch } from '../batch/index.ts';
+import { DEFAULTS, type Config } from '../core/config.ts';
 import { nativeShownBytes, nativeView, type Route } from '../core/native.ts';
 import { byteLen, estimateTokens, fmtBytes, fmtTokens } from '../core/text.ts';
 import { planFold } from '../folders/index.ts';
 import { handleHook } from '../hooks/handlers.ts';
 import { Store } from '../store/store.ts';
 import { burnUnits } from '../xray/analyze.ts';
+import { WEIGHTS } from '../xray/turns.ts';
 import { apiJson, blenderLog, failingOutput, gltfScene, objMesh, smallOutput, testRun } from './fixtures.ts';
 
 /** Assumptions are few, visible and printed with the results. */
@@ -22,6 +24,8 @@ export const ASSUMPTIONS = {
   followUpBytes: 2048,
   /** Share of folds after which Claude pulls part of the full text back. */
   expandRate: 0.2,
+  /** Thinking and text of one look-up turn at effort high, without the tool call itself. */
+  highTurnOutputTokens: 500,
 };
 
 interface Scenario {
@@ -143,13 +147,98 @@ export function runLoop(calls = 10): LoopResult {
   }
 }
 
+export interface BatchComparison {
+  steps: number;
+  sequential: TurnCost;
+  batch: TurnCost;
+}
+interface TurnCost {
+  turns: number;
+  outputTokens: number;
+  resultTokens: number;
+  outputUnits: number;
+  rereadUnits: number;
+  writeUnits: number;
+}
+
+/** Twelve ordinary look-ups at the start of a task, on real files, through the real batch code. */
+export async function runBatchScenario(): Promise<BatchComparison> {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'foldlens-bench-')));
+  try {
+    mkdirSync(join(dir, 'src'));
+    for (const name of ['scene', 'camera', 'lights', 'shader', 'loader']) {
+      writeFileSync(join(dir, 'src', `${name}.ts`), Array.from({ length: 160 }, (_, i) => (i % 20 === 0 ? `export function ${name}${i}(x: number): number {` : `  const v${i} = Math.sin(x * ${i}) + ${name.length};`)).join('\n'));
+    }
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'hero', scripts: { test: 'vitest run', build: 'vite build' } }, null, 2));
+    writeFileSync(join(dir, 'hero.obj'), objMesh());
+    writeFileSync(join(dir, 'test.mjs'), `process.stdout.write(${JSON.stringify(testRun(60, 1))}); process.exitCode = 1;`);
+    const steps = [
+      { type: 'read_slice', path: 'package.json' },
+      { type: 'glob_count', pattern: 'src/**/*.ts' },
+      { type: 'read_slice', path: 'src/scene.ts', lines: '1-60' },
+      { type: 'read_slice', path: 'src/camera.ts', lines: '1-40' },
+      { type: 'read_slice', path: 'src/shader.ts', match: 'export function' },
+      { type: 'read_slice', path: 'src/lights.ts', match: 'export function' },
+      { type: 'read_slice', path: 'src/loader.ts', lines: '100-130' },
+      { type: 'stat_summary', paths: ['hero.obj', 'src/scene.ts'] },
+      { type: 'read_slice', path: 'hero.obj', match: 'nan|usemtl' },
+      { type: 'exec', argv: [process.execPath, '--version'] },
+      { type: 'exec', argv: [process.execPath, 'test.mjs'] },
+      { type: 'glob_count', pattern: '*.obj' },
+    ];
+    const store = new Store(join(dir, 'store'));
+    const run = async (list: unknown[]): Promise<number> =>
+      estimateTokens(byteLen((await runBatch(parseSpec(JSON.stringify({ steps: list, max_bytes: 28_000 })), { root: dir, cfg: DEFAULTS, store, recall: (id) => `read ${id}` })).text));
+
+    const a = ASSUMPTIONS;
+    const seq: TurnCost = { turns: 0, outputTokens: 0, resultTokens: 0, outputUnits: 0, rereadUnits: 0, writeUnits: 0 };
+    for (const step of steps) {
+      const call = estimateTokens(JSON.stringify(step).length);
+      seq.turns++;
+      seq.outputTokens += a.highTurnOutputTokens + call;
+      // Each turn reads the context again, including the calls and results of the turns before it.
+      seq.rereadUnits += (a.contextTokens + seq.resultTokens) * WEIGHTS.cacheRead;
+      seq.resultTokens += call + (await run([step]));
+    }
+    const spec = estimateTokens(JSON.stringify({ steps }).length);
+    const one: TurnCost = { turns: 1, outputTokens: a.highTurnOutputTokens + spec, resultTokens: spec + (await run(steps)), outputUnits: 0, rereadUnits: a.contextTokens * WEIGHTS.cacheRead, writeUnits: 0 };
+    for (const c of [seq, one]) {
+      c.outputUnits = c.outputTokens * WEIGHTS.output;
+      c.writeUnits = c.resultTokens * WEIGHTS.cacheWrite1h;
+    }
+    return { steps: steps.length, sequential: seq, batch: one };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+export const totalOf = (c: TurnCost): number => c.outputUnits + c.rereadUnits + c.writeUnits;
+
+function renderBatchComparison(b: BatchComparison): string[] {
+  const row = (name: string, c: TurnCost): string => `| ${name} | ${c.turns} | ${fmtTokens(c.outputTokens)} | ${fmtTokens(c.outputUnits)} | ${fmtTokens(c.rereadUnits)} | ${fmtTokens(c.writeUnits)} | ${fmtTokens(totalOf(c))} |`;
+  return [
+    '### Batch against sequential turns',
+    '',
+    `${b.steps} look-ups and checks on real files, first one per turn, then as one \`foldlens batch\`. Units are tokens × proxy weight (output ${WEIGHTS.output}, 1-hour cache write ${WEIGHTS.cacheWrite1h}, cache read ${WEIGHTS.cacheRead}).`,
+    '',
+    '| | Turns | Output tokens | Output and thinking | Context re-read | Results written | Total |',
+    '|---|---:|---:|---:|---:|---:|---:|',
+    row('One look-up per turn', b.sequential),
+    row('One batch', b.batch),
+    `| **Change** | ${change(b.sequential.turns, b.batch.turns)} | ${change(b.sequential.outputTokens, b.batch.outputTokens)} | ${change(b.sequential.outputUnits, b.batch.outputUnits)} | ${change(b.sequential.rereadUnits, b.batch.rereadUnits)} | ${change(b.sequential.writeUnits, b.batch.writeUnits)} | **${change(totalOf(b.sequential), totalOf(b.batch))}** |`,
+    '',
+    `A model, not a measurement: every turn is assumed to think and write ${ASSUMPTIONS.highTurnOutputTokens} tokens besides the call, on ${fmtTokens(ASSUMPTIONS.contextTokens)} of context. It is the best case, where no look-up depends on another and Claude would not have made them in parallel.`,
+    '',
+  ];
+}
+
 const change = (from: number, to: number): string => {
   if (from === to) return '0%';
   const p = Math.round((1 - to / from) * 100);
   return p >= 0 ? `-${p}%` : `+${-p}%`;
 };
 
-export function renderBench(rows: Row[], loop: LoopResult, cfg: Config): string {
+export function renderBench(rows: Row[], loop: LoopResult, cfg: Config, batch: BatchComparison): string {
   const a = ASSUMPTIONS;
   const usd = (units: number): string => `$${((units * cfg.rateInput) / 1e6).toFixed(3)}`;
   const see = (b: boolean): string => (b ? 'yes' : '**no**');
@@ -179,6 +268,7 @@ export function renderBench(rows: Row[], loop: LoopResult, cfg: Config): string 
     '',
     `Reference cost: ${usd(nativeAll)} alone, ${usd(foldedAll)} with FoldLens (at $${cfg.rateInput} input, $${cfg.rateOutput} output, $${cfg.rateCacheRead} cache read, $${cfg.rateCacheWrite} cache write per MTok).`,
     '',
+    ...renderBatchComparison(batch),
     '### Overnight loop',
     '',
     '| Identical failing calls | Advisories | Fired at call | Advisory size | Avoidable if heeded |',

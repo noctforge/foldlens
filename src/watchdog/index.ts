@@ -1,6 +1,7 @@
 import type { Config } from '../core/config.ts';
 import { fmtBytes, fmtTokens, sanitizeInline } from '../core/text.ts';
-import type { SessionEvent, ToolEvent } from '../store/store.ts';
+import { describeAttempts } from '../ledger/index.ts';
+import type { DeadEnd, SessionEvent, ToolEvent } from '../store/store.ts';
 
 export interface Advice {
   key: string;
@@ -17,8 +18,10 @@ const isTool = (e: SessionEvent): e is ToolEvent => e.e === 'tool';
  * The per-session cap is enforced by the caller, which can see beyond the journal tail.
  * Advice is phrased as facts with one suggestion, never blocks, and never quotes tool output:
  * that text is untrusted and must not be promoted into a system reminder.
+ * `dead` is the ledger entry of the current failure. One that was known before this call, perhaps
+ * from an earlier session, is worth saying at once instead of at the third repeat.
  */
-export function evaluate(events: SessionEvent[], cfg: Config): Advice | null {
+export function evaluate(events: SessionEvent[], cfg: Config, dead?: { entry: DeadEnd; known: boolean }): Advice | null {
   const lastIdx = events.findLastIndex(isTool);
   if (lastIdx < 0) return null;
   const current = events[lastIdx] as ToolEvent;
@@ -38,6 +41,15 @@ export function evaluate(events: SessionEvent[], cfg: Config): Advice | null {
   if (!current.ok && current.h) {
     const same = recent.filter((e) => !e.ok && e.h === current.h);
     const key = `fail:${current.h}`;
+    if (dead?.known && !cooling(key)) {
+      return {
+        key,
+        kind: 'repeat-failure',
+        text:
+          `FoldLens: this is a recorded dead end. \`${sanitizeInline(current.s, 90)}\` has now failed this way ${describeAttempts(dead.entry)}${/[.!?]$/.test(dead.entry.shortNote) ? '' : '.'} ` +
+          'Do not derive it again: take another approach, or change the cause first and then re-run once.',
+      };
+    }
     if (same.length >= cfg.loopThreshold && !cooling(key)) {
       const edited = recent.slice(recent.indexOf(same[0]!)).some((e) => e.eh !== undefined && e.ok);
       const commands = new Set(same.map((e) => e.s)).size;

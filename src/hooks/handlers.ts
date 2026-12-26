@@ -1,4 +1,5 @@
 import { join } from 'node:path';
+import { parseBatchHeader } from '../batch/index.ts';
 import { checkpointFor, errorClass } from '../checkpoint/index.ts';
 import { loadConfig, type Config } from '../core/config.ts';
 import { redact } from '../core/redact.ts';
@@ -6,13 +7,16 @@ import { byteLen, commandSignature, errorHash, isSourceFile, looksFailed, saniti
 import { contextTokens, type TranscriptLine } from '../core/transcript.ts';
 import { foldAndArchive, type FoldResult } from '../folders/index.ts';
 import type { FolderName } from '../folders/types.ts';
+import { handoff, hasState } from '../handoff/index.ts';
+import { markFixed, recordFailure } from '../ledger/index.ts';
 import { DROPIN_FILE, hasDropIn, projectDirFrom, real, runningAsDropIn } from '../store/paths.ts';
 import { parseJsonl, readTail, Store, type SessionEvent, type ToolEvent } from '../store/store.ts';
 import { evaluate } from '../watchdog/index.ts';
 import { parseHookInput, renderHookOutput, type HookInput, type ToolCall } from './adapter.ts';
 
 const CTX_SAMPLE_EVERY = 20;
-const OWN_COMMAND = /foldlens(?:\.mjs)?["']?\s+(?:read|search|exec|xray|checkpoint|doctor|bench)\b/;
+const OWN_COMMAND = /foldlens(?:\.mjs)?["']?\s+(read|search|exec|batch|ledger|handoff|xray|checkpoint|doctor|bench)\b/;
+const BATCH_COMMAND = /^(?:node )?["']?[^\s"'|;&]*foldlens(?:\.mjs)?["']? batch\b/;
 const VIEW_COMMAND = /^(?:cat|bat|head|tail|sed -n|less|nl)\s/;
 
 /** Read-tool folding is opt-in by file type: anything the agent may be about to edit passes through. */
@@ -31,6 +35,9 @@ export function recallHint(projectDir: string, cwd: string | undefined): (id: st
   const quoted = /^[\w@%+=:,./-]+$/.test(file) ? file : `'${file.replaceAll("'", `'\\''`)}'`;
   return (id) => `node ${quoted} read ${id} --lines 1-120 (or --grep TEXT)`;
 }
+
+/** STATE.md is read from the repo root by another session, so the short form of the hint will do. */
+export const stateRecall = (projectDir: string): string => (runningAsDropIn(projectDir) ? `node ${DROPIN_FILE} read ID` : 'fl_read id=ID, or foldlens read ID');
 
 function sampleContext(transcriptPath: string | undefined): number | undefined {
   if (!transcriptPath) return undefined;
@@ -51,7 +58,11 @@ function fold(call: ToolCall, signature: string, command: string | undefined, cf
 function onToolResult(input: HookInput, call: ToolCall, cfg: Config, store: Store, projectDir: string): string {
   // Redact before deriving anything: signatures mask digits, which would hide a key from the redactor.
   const command = call.command === undefined ? undefined : redact(call.command);
-  const signature = command !== undefined ? commandSignature(command) : call.filePath ? `${call.name} ${call.filePath}` : call.name;
+  const own = command === undefined ? undefined : OWN_COMMAND.exec(command)?.[1];
+  // A batch exits 0 with failures inside: judge it, and count it, by the step its header names.
+  // Only if the batch is the first program: otherwise its header could be another program's output.
+  const batch = !call.failed && call.text !== null && command !== undefined && BATCH_COMMAND.test(commandSignature(command)) ? parseBatchHeader(call.text) : null;
+  const signature = batch?.signature ?? (command !== undefined ? commandSignature(command) : call.filePath ? `${call.name} ${call.filePath}` : call.name);
   const recall = recallHint(projectDir, input.cwd);
 
   let folded: FoldResult | null = null;
@@ -63,9 +74,10 @@ function onToolResult(input: HookInput, call: ToolCall, cfg: Config, store: Stor
   }
 
   const text = call.text ?? '';
-  const isView = command !== undefined && VIEW_COMMAND.test(signature);
-  const failed = call.failed || ((call.kind === 'bash' || call.kind === 'own') && !isView && looksFailed(text));
-  const file = call.filePath ?? (isView && !failed ? signature : undefined);
+  // Reports about failures (ledger, xray, …) are not failures.
+  const isView = command !== undefined && (VIEW_COMMAND.test(signature) || (own !== undefined && own !== 'exec'));
+  const failed = call.failed || batch?.failed === true || ((call.kind === 'bash' || call.kind === 'own') && !isView && looksFailed(text));
+  const file = call.filePath ?? (isView && !failed && own === undefined ? signature : undefined);
   const history = store.events(input.sessionId);
   const sampledRecently = history.slice(-CTX_SAMPLE_EVERY).some((e) => e.e === 'tool' && e.ctx !== undefined);
   const ctx = sampledRecently ? undefined : sampleContext(input.transcriptPath);
@@ -79,7 +91,7 @@ function onToolResult(input: HookInput, call: ToolCall, cfg: Config, store: Stor
     raw: byteLen(text) || call.nativeBytes,
     nat: call.nativeBytes,
     out: folded?.bytes ?? call.nativeBytes,
-    ...(failed && !call.interrupted ? { h: errorHash(redact(text), signature) } : {}),
+    ...(failed && !call.interrupted ? { h: batch?.hash ?? errorHash(redact(text), signature) } : {}),
     ...(file && text !== '' && !call.editKey ? { c: shortHash(text) } : {}),
     ...(call.editKey ? { eh: shortHash(call.editKey) } : {}),
     ...(file ? { f: file } : {}),
@@ -90,8 +102,15 @@ function onToolResult(input: HookInput, call: ToolCall, cfg: Config, store: Stor
   store.appendEvent(input.sessionId, event);
 
   const events: SessionEvent[] = [...history, event];
+  let dead: ReturnType<typeof recordFailure>;
+  try {
+    if (!event.ok) dead = recordFailure(store, input.sessionId, events, cfg);
+    else if (own === undefined || own === 'exec') markFixed(store, signature);
+  } catch (error) {
+    store.logError('ledger', error);
+  }
   const quota = store.alertCount(input.sessionId) < cfg.maxAlertsPerSession;
-  let advice = (quota ? evaluate(events, cfg) : null) as { key: string; kind: string; text: string } | null;
+  let advice = (quota ? evaluate(events, cfg, dead) : null) as { key: string; kind: string; text: string } | null;
   if (quota && !advice && call.failed && command && /\[\d+ characters truncated\]/.test(text) && !events.some((e) => e.e === 'alert' && e.kind === 'hint')) {
     const how = runningAsDropIn(projectDir) ? `\`node ${DROPIN_FILE} exec -- <command>\`` : 'the fl_exec tool';
     advice = { key: 'hint:truncated', kind: 'hint', text: `FoldLens: Claude Code cut the middle out of this failed output. Running it through ${how} returns every failure with the noise folded.` };
@@ -152,6 +171,14 @@ export function handleHook(raw: string): string {
       case 'PreToolUse':
         return input.tool ? onPreToolUse(input, input.tool, config, store) : '';
       case 'PreCompact':
+        // Only where the handoff file is in use already: hooks do not add files to a project.
+        if (hasState(projectDir)) {
+          try {
+            handoff(projectDir, store, {}, { transcriptPath: input.transcriptPath, sessionId: input.sessionId, recall: stateRecall(projectDir) });
+          } catch (error) {
+            store.logError('handoff', error);
+          }
+        }
         store.writeCheckpoint(input.sessionId, checkpointFor(store, input.sessionId, input.transcriptPath, `read with ${recallHint(projectDir, input.cwd)('ID')}`));
         return '';
       case 'SessionStart': {

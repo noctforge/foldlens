@@ -7,8 +7,10 @@ type Rule = [kind: string, probe: RegExp, re: RegExp, replacement: string | ((..
 const mark = (kind: string): string => `[REDACTED:${kind}]`;
 const SECRET_NAME = '(?:SECRET|TOKEN|PASSWORD|PASSWD|PASSPHRASE|API_?KEY|APIKEY|PRIVATE_?KEY|ACCESS_?KEY|AUTH_?KEY|CREDENTIALS?|DATABASE_URL|DSN)';
 
+const PEM = /-----BEGIN ([A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?)-----[\s\S]{0,20000}?(?:-----END \1-----|$(?![\s\S]))/g;
+
 const RULES: Rule[] = [
-  ['pem', /-----BEGIN /, /-----BEGIN ([A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?)-----[\s\S]{0,20000}?(?:-----END \1-----|$(?![\s\S]))/g, mark('pem')],
+  ['pem', /-----BEGIN /, PEM, mark('pem')],
   ['anthropic', /sk-ant-/, /\bsk-ant-[A-Za-z0-9_-]{10,300}/g, mark('anthropic-key')],
   ['openai', /\bsk-/, /\bsk-(?:proj-|svcacct-|admin-)?[A-Za-z0-9_-]{20,300}/g, mark('api-key')],
   ['stripe', /_(?:live|test)_/, /\b(?:sk|rk|pk|whsec)_(?:live|test)_[A-Za-z0-9]{10,200}/g, mark('stripe-key')],
@@ -49,3 +51,6 @@ export function redact(text: string): string {
   }
   return out;
 }
+
+/** Same, but line numbers stay true: only a PEM block spans lines, and it leaves empty ones behind. */
+export const redactKeepingLines = (text: string): string => redact(text.replace(PEM, (m) => mark('pem') + '\n'.repeat(m.split('\n').length - 1)));
