@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { apiJson, blenderLog, failingOutput, gltfScene, objMesh, smallOutput } from '../src/bench/fixtures.ts';
@@ -8,7 +8,7 @@ import { handleHook } from '../src/hooks/handlers.ts';
 import { hookSettings } from '../src/hooks/adapter.ts';
 import { Store } from '../src/store/store.ts';
 import { evaluate } from '../src/watchdog/index.ts';
-import { cfg, project } from './helpers.ts';
+import { cfg, linkDir, project } from './helpers.ts';
 
 test('Bash: fold keeps the tool response shape', (t) => {
   const p = project(t);
@@ -31,7 +31,7 @@ test('a project reached through a symlink uses the same store', (t) => {
   const actual = join(p.dir, 'actual');
   const link = join(p.dir, 'link');
   mkdirSync(actual);
-  symlinkSync(actual, link);
+  linkDir(actual, link);
   assert.equal(Store.forProject(link).dir, Store.forProject(actual).dir);
 });
 

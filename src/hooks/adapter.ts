@@ -3,9 +3,10 @@
  * optional: an unknown shape yields null, and null always means "pass through".
  * Shapes verified against Claude Code 2.1.358.
  */
-import { realpathSync, statSync, readFileSync } from 'node:fs';
-import { basename, dirname, sep } from 'node:path';
+import { statSync, readFileSync } from 'node:fs';
+import { basename, dirname } from 'node:path';
 import { nativeShownBytes, PERSISTED_PREVIEW_BYTES } from '../core/native.ts';
+import { inside, realPath, uniformPath } from '../core/platform.ts';
 import { byteLen } from '../core/text.ts';
 
 type Obj = Record<string, unknown>;
@@ -51,9 +52,8 @@ const EDIT_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
 function readPersisted(path: string, transcriptPath: string | undefined, maxBytes: number): string | null {
   if (!transcriptPath || basename(dirname(path)) !== 'tool-results') return null;
   try {
-    const root = realpathSync(dirname(transcriptPath)) + sep;
-    const real = realpathSync(path);
-    if (!real.startsWith(root)) return null;
+    const real = realPath(path);
+    if (!inside(realPath(dirname(transcriptPath)), real, { exact: true })) return null;
     const st = statSync(real);
     return st.isFile() && st.size <= maxBytes ? readFileSync(real, 'utf8') : null;
   } catch {
@@ -69,7 +69,8 @@ function parseTool(o: Obj, event: HookName, transcriptPath: string | undefined, 
   const kind: ToolCall['kind'] = OWN_TOOL.test(name) ? 'own' : name === 'Bash' ? 'bash' : name === 'Read' ? 'read' : EDIT_TOOLS.has(name) ? 'edit' : name.startsWith('mcp__') ? 'mcp' : 'other';
   const args = Array.isArray(input['args']) ? input['args'].filter((a) => typeof a === 'string').join(' ') : '';
   const command = kind === 'bash' ? str(input['command']) : kind === 'own' && str(input['cmd']) ? `${str(input['cmd'])} ${args}`.trim() : undefined;
-  const filePath = kind === 'read' || kind === 'edit' ? (str(input['file_path']) ?? str(input['notebook_path'])) : undefined;
+  const target = kind === 'read' || kind === 'edit' ? (str(input['file_path']) ?? str(input['notebook_path'])) : undefined;
+  const filePath = target === undefined ? undefined : uniformPath(target);
   const call: ToolCall = {
     name,
     kind,

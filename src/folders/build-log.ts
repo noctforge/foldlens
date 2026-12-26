@@ -53,7 +53,7 @@ export const buildLog: Folder = {
           contextLeft = 6;
         } else {
           // Same message, other place: every location matters to whoever has to fix it.
-          const where = /^\s*([^\s:(]{1,200}[:(]\d+(?:[:,]\d+)?\)?)/.exec(line)?.[1];
+          const where = /^\s*((?:[A-Za-z]:)?[^\s:(]{1,200}[:(]\d+(?:[:,]\d+)?\)?)/.exec(line)?.[1];
           if (where && n === 1) moreErrors.push(where);
           out.drop(line);
         }

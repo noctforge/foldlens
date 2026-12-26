@@ -15,7 +15,7 @@ export function sample(lines: string[], n = 120): string[] {
 export const share = (lines: string[], re: RegExp): number => (lines.length === 0 ? 0 : lines.filter((l) => re.test(l)).length / lines.length);
 
 export const VENDOR_FRAME =
-  /(?:node_modules\/|node:internal|internal\/(?:modules|process|timers)|site-packages\/|dist-packages\/|\/usr\/lib\/|\/lib\/python\d|<frozen |\.cargo\/registry|\/rustc\/|\/go\/pkg\/mod\/|\/usr\/local\/go\/|(?:java|jdk|sun|org\.junit|org\.gradle)\.[\w.$]+\()/;
+  /(?:node_modules[\\/]|node:internal|internal[\\/](?:modules|process|timers)|site-packages[\\/]|dist-packages[\\/]|\/usr\/lib\/|\/lib\/python\d|[\\/]Python\d+[\\/]Lib[\\/]|<frozen |\.cargo[\\/]registry|[\\/]rustc[\\/]|[\\/]go[\\/]pkg[\\/]mod[\\/]|\/usr\/local\/go\/|[\\/]Program Files[\\/]Go[\\/]|(?:java|jdk|sun|org\.junit|org\.gradle)\.[\w.$]+\()/;
 export const FRAME = /^\s*(?:at\s+\S|File "[^"]+", line \d+|\d+:\s+0x|\S+\.\w+:\d+:in\s)/;
 
 export const inlineList = (names: string[], max: number): string => {

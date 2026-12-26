@@ -1,4 +1,4 @@
-import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { TestContext } from 'node:test';
@@ -16,9 +16,29 @@ export function fold(text: string, over: Partial<FoldRequest> = {}) {
 
 export function tempDir(t: TestContext): string {
   const dir = mkdtempSync(join(tmpdir(), 'foldlens-test-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  // Windows keeps a folder busy for a moment after the last process in it has ended.
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   return dir;
 }
+
+/** On Windows a junction, which needs no special rights. Elsewhere the type is ignored. */
+export const linkDir = (target: string, path: string): void => symlinkSync(target, path, 'junction');
+
+/** File links need administrator rights or developer mode on Windows. False if this user may not create one; never in CI. */
+export function linkFile(t: TestContext, target: string, path: string): boolean {
+  try {
+    symlinkSync(target, path, 'file');
+    return true;
+  } catch (e) {
+    if (process.platform !== 'win32' || (e as NodeJS.ErrnoException).code !== 'EPERM' || process.env['CI']) throw e;
+    t.diagnostic('file symlinks not checked: this Windows user may not create them');
+    return false;
+  }
+}
+
+/** From PowerShell, plain `bash` may be the WSL one, which sees other paths. Claude Code uses Git Bash. */
+const GIT_BASH = 'C:\\Program Files\\Git\\bin\\bash.exe';
+export const BASH = process.platform === 'win32' && existsSync(GIT_BASH) ? GIT_BASH : 'bash';
 
 /** A project whose store lives in a temp dir, plus helpers that go through the real hook handler. */
 export function project(t: TestContext) {

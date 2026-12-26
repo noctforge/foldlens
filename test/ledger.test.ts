@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { failingOutput, objMesh } from '../src/bench/fixtures.ts';
@@ -7,7 +7,7 @@ import { byteLen, errorHash } from '../src/core/text.ts';
 import { buildState, handoff, STATE_FILE, STATE_MAX_BYTES } from '../src/handoff/index.ts';
 import { addDeadEnd, checkDeadEnd, listDeadEnds, openDeadEnds } from '../src/ledger/index.ts';
 import type { DeadEnd } from '../src/store/store.ts';
-import { allBytes, project } from './helpers.ts';
+import { allBytes, linkDir, linkFile, project } from './helpers.ts';
 
 const RENDER = 'node scripts/render.mjs --frame 23';
 const boom = (i = 0): string => `Exit code 1\n${failingOutput(i)}`;
@@ -127,7 +127,7 @@ test('ledger: junk, links and foreign files in the folder are ignored; old entri
   writeFileSync(join(dir, '000000000001-any.json'), JSON.stringify({ ...good, attempts: 'many' }));
   writeFileSync(join(dir, '000000000002-any.json'), JSON.stringify({ ...good, errorHash: '../../x' }));
   writeFileSync(join(dir, 'readme.json'), JSON.stringify(good));
-  symlinkSync(join(dir, name), join(dir, '000000000003-any.json'));
+  linkFile(t, join(dir, name), join(dir, '000000000003-any.json'));
   assert.equal(openDeadEnds(p.store).length, 1);
   p.store.putDeadEnd({ ...good, lastSeen: Date.now() - 40 * 86_400_000 });
   assert.equal(p.store.prune(30), 1);
@@ -214,17 +214,17 @@ test('handoff: at most 2KB, and every section survives a flood', () => {
 test('handoff: never writes through a symlink', (t) => {
   const p = project(t);
   mkdirSync(join(p.dir, 'elsewhere'));
-  symlinkSync(join(p.dir, 'elsewhere'), join(p.dir, '.foldlens'));
+  linkDir(join(p.dir, 'elsewhere'), join(p.dir, '.foldlens'));
   assert.throws(() => handoff(p.dir, p.store, {}, { recall: 'r' }), /symlink/);
   assert.deepEqual(readdirSync(join(p.dir, 'elsewhere')), []);
 
   // A dangling link looks like a missing file, and writing to it would create its target.
   const q = project(t);
   mkdirSync(join(q.dir, '.foldlens'));
-  symlinkSync(join(q.dir, 'made-by-link'), join(q.dir, '.foldlens/.gitignore'));
+  if (!linkFile(t, join(q.dir, 'made-by-link'), join(q.dir, '.foldlens/.gitignore'))) return;
   assert.throws(() => handoff(q.dir, q.store, {}, { recall: 'r' }), /symlink/);
   mkdirSync(q.store.dir, { recursive: true });
-  symlinkSync(join(q.dir, 'made-by-link'), join(q.store.dir, '.gitignore'));
+  linkFile(t, join(q.dir, 'made-by-link'), join(q.store.dir, '.gitignore'));
   q.store.putArchive('text', { folder: 'log', s: 'make x' });
   assert.equal(existsSync(join(q.dir, 'made-by-link')), false);
 });

@@ -1,9 +1,10 @@
 /** File steps. Every path goes through `confine`, and nothing here follows a link out of the root. */
 import { createHash } from 'node:crypto';
-import { closeSync, constants, fstatSync, openSync, readdirSync, readSync, realpathSync, type Stats } from 'node:fs';
+import { closeSync, constants, fstatSync, openSync, readdirSync, readSync, type Stats } from 'node:fs';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import { parseRange } from '../cli/recall.ts';
+import { decodeText, inside, realPath, WINDOWS } from '../core/platform.ts';
 import { redactKeepingLines } from '../core/redact.ts';
 import { fmtBytes } from '../core/text.ts';
 import { clip } from '../folders/shared.ts';
@@ -28,9 +29,10 @@ export interface StepOutput {
   full?: string;
 }
 
-const inside = (root: string, path: string): boolean => path === root || path.startsWith(root.endsWith(sep) ? root : root + sep);
-
-/** Real path of `p`, or an error if it is, or links to, anything outside `root` (itself a real path). */
+/**
+ * Real path of `p`, or an error if it is, or links to, anything outside `root` (itself from realPath).
+ * The first check comes before any file access: on Windows, merely looking at `\\host\share` logs in there.
+ */
 export function confine(root: string, p: string): string {
   const refuse = (): never => {
     throw new Error(`"${clip(p, 120)}" is outside the allowed root`);
@@ -39,20 +41,21 @@ export function confine(root: string, p: string): string {
   if (p.includes('\0') || !inside(root, path)) refuse();
   let real: string;
   try {
-    real = realpathSync(path);
+    real = realPath(path);
   } catch (e) {
     throw new Error(`"${clip(p, 120)}": ${(e as NodeJS.ErrnoException).code === 'ENOENT' ? 'not found' : 'not accessible'}`);
   }
-  if (!inside(root, real)) refuse();
+  if (!inside(root, real, { exact: true })) refuse();
   return real;
 }
 
-/** Opens a regular file by its real path. O_NOFOLLOW and O_NONBLOCK: a late swap for a link or a pipe fails. */
+/** Opens a regular file by its real path. O_NOFOLLOW and O_NONBLOCK: a late swap for a link or a pipe fails. Windows has neither, so it looks again. */
 function withFile<T>(real: string, use: (fd: number, st: Stats) => T): T {
   const fd = openSync(real, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
   try {
     const st = fstatSync(fd);
     if (!st.isFile()) throw new Error('not a regular file');
+    if (WINDOWS && realPath(real) !== real) throw new Error('changed while it was opened');
     return use(fd, st);
   } finally {
     closeSync(fd);
@@ -79,11 +82,12 @@ export function readSlice(root: string, step: Extract<Step, { type: 'read_slice'
     const buf = Buffer.alloc(st.size);
     let n = 0;
     for (let got = 1; got > 0 && n < buf.length; n += got) got = readSync(fd, buf, n, buf.length - n, n);
-    if (buf.subarray(0, 8192).includes(0)) throw new Error('binary file: use stat_summary');
-    return buf.toString('utf8', 0, n);
+    const utf16 = buf[0] === 0xff && buf[1] === 0xfe;
+    if (!utf16 && buf.subarray(0, 8192).includes(0)) throw new Error('binary file: use stat_summary');
+    return decodeText(buf.subarray(0, n));
   });
   // The whole file, before slicing: a slice from the middle of a key would not look like one.
-  const all = redactKeepingLines(text).split('\n');
+  const all = redactKeepingLines(text).split(/\r?\n/);
   if (all.length > 1 && all.at(-1) === '') all.pop();
   const numbered = (i: number, mark = ''): string => `${i + 1}${mark}\t${all[i]!}`;
 
@@ -180,7 +184,8 @@ export function globToRegex(glob: string): string {
 }
 
 export function globCount(root: string, step: Extract<Step, { type: 'glob_count' }>, deadline = Infinity): StepOutput {
-  const { pattern } = step;
+  // No Windows file name contains a backslash, so there it can only be a separator.
+  const pattern = WINDOWS ? step.pattern.replaceAll('\\', '/') : step.pattern;
   if (isAbsolute(pattern) || pattern.split(/[\\/]/).includes('..')) throw new Error('the pattern must be relative and must not contain "..": use "path" for the folder');
   const base = confine(root, step.path ?? '.');
   const skip = new Set(['.git', 'node_modules', '.foldlens'].filter((d) => !pattern.includes(d)));

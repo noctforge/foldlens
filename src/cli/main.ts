@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { EXAMPLE, MAX_SPEC_BYTES, parseSpec, runBatch } from '../batch/index.ts';
@@ -6,6 +6,7 @@ import { renderBench, runBatchScenario, runLoop, runScenarios } from '../bench/b
 import { overnightTranscript } from '../bench/fixtures.ts';
 import { checkpointFor } from '../checkpoint/index.ts';
 import { loadConfig } from '../core/config.ts';
+import { decodeText, realPath, WINDOWS } from '../core/platform.ts';
 import { fmtBytes } from '../core/text.ts';
 import { VERSION } from '../core/version.ts';
 import { handoff, STATE_FILE } from '../handoff/index.ts';
@@ -67,11 +68,11 @@ async function readSpec(path: string | undefined): Promise<string> {
       if (n > MAX_SPEC_BYTES) throw new Error(`the batch spec is larger than ${MAX_SPEC_BYTES / 1024}KB`);
       chunks.push(chunk);
     }
-    return Buffer.concat(chunks).toString('utf8');
+    return decodeText(Buffer.concat(chunks));
   }
   const st = statSync(path);
   if (!st.isFile() || st.size > MAX_SPEC_BYTES) throw new Error(`the batch spec must be a file of at most ${MAX_SPEC_BYTES / 1024}KB`);
-  return readFileSync(path, 'utf8');
+  return decodeText(readFileSync(path));
 }
 
 async function main(argv: string[]): Promise<number> {
@@ -102,7 +103,7 @@ async function main(argv: string[]): Promise<number> {
       for (const a of plan.actions) print(`  ${a}`);
       for (const w of plan.warnings) print(`  WARNING: ${w}`);
       if (!values['claude-md'] && !values['high-mode']) print(`\nOptional: add this to CLAUDE.md so that Claude uses exec for heavy commands (or run again with --claude-md):\n\n${CLAUDE_MD_SNIPPET}`);
-      if (!values['dry-run']) print(`\nNext: git add ${plan.files.join(' ')} && git commit -m "Add FoldLens hooks" && git push\nNew cloud sessions on this repo then load the hooks on their own.`);
+      if (!values['dry-run']) print(`\nNext: ${[`git add ${plan.files.join(' ')}`, 'git commit -m "Add FoldLens hooks"', 'git push'].join(WINDOWS ? '\n      ' : ' && ')}\nNew cloud sessions on this repo then load the hooks on their own.`);
       return 0;
     }
     case 'doctor': {
@@ -156,7 +157,7 @@ async function main(argv: string[]): Promise<number> {
     }
     case 'batch': {
       const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { root: { type: 'string' } } });
-      const root = values.root === undefined ? projectDir : realpathSync(values.root);
+      const root = values.root === undefined ? projectDir : realPath(values.root);
       if (!statSync(root).isDirectory()) throw new Error('--root must be a folder');
       const r = await runBatch(parseSpec(await readSpec(positionals[0])), { root, cfg: config, store, recall: recallHint(projectDir, process.cwd()) });
       print(r.text);

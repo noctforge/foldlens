@@ -3,8 +3,9 @@
  * Parallel hook processes only ever append or create, so there are no locks and nothing to corrupt.
  * SQLite/FTS5 is an optional search index built from these files on demand (see search.ts).
  */
-import { appendFileSync, closeSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { replaceFile } from '../core/platform.ts';
 import { redact } from '../core/redact.ts';
 import { byteLen, shortHash } from '../core/text.ts';
 import { archiveId, isArchiveId, safeSessionId, storeDir } from './paths.ts';
@@ -115,10 +116,15 @@ export function parseJsonl<T>(text: string): T[] {
   return out;
 }
 
-/** `wx` never follows a link: a dangling one looks like a missing file, and writing would create its target. */
+/**
+ * Never through a link: a dangling one looks like a missing file, and writing would create its
+ * target. `wx` alone prevents that everywhere but on Windows.
+ */
 export function ignoreSelf(dir: string): void {
+  const file = join(dir, '.gitignore');
+  if (lstatSync(file, { throwIfNoEntry: false })) return;
   try {
-    writeFileSync(join(dir, '.gitignore'), '*\n', { mode: 0o600, flag: 'wx' });
+    writeFileSync(file, '*\n', { mode: 0o600, flag: 'wx' });
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
   }
@@ -171,7 +177,12 @@ export class Store {
     }
     const tmp = this.path('archive', `.${id}.${process.pid}.tmp`);
     writeFileSync(tmp, text, { mode: 0o600, flag: 'wx' });
-    renameSync(tmp, file);
+    try {
+      replaceFile(tmp, file);
+    } catch (e) {
+      // Another hook stored the same bytes and still has the file open.
+      if (this.getArchive(id) !== text) throw e;
+    }
     const record: ArchiveMeta = { id, t: Date.now(), bytes: byteLen(text), lines: text.split('\n').length, folder: meta.folder, s: meta.s };
     this.append('archives.jsonl', record);
     return id;
@@ -267,7 +278,7 @@ export class Store {
     const name = `${shortHash(d.signature)}-${d.errorHash || 'any'}.json`;
     const tmp = this.path('dead_ends', `.${name}.${process.pid}.tmp`);
     writeFileSync(tmp, JSON.stringify(d, (_k, v: unknown) => (typeof v === 'string' ? redact(v) : v)), { mode: 0o600, flag: 'wx' });
-    renameSync(tmp, this.path('dead_ends', name));
+    replaceFile(tmp, this.path('dead_ends', name));
   }
 
   /** Newest first. With a signature, only that command's entries are opened. */
@@ -309,7 +320,7 @@ export class Store {
     this.ensure();
     const tmp = this.path(`.handoff.${process.pid}.tmp`);
     writeFileSync(tmp, JSON.stringify(state, (_k, v: unknown) => (typeof v === 'string' ? redact(v) : v)), { mode: 0o600 });
-    renameSync(tmp, this.path('handoff.json'));
+    replaceFile(tmp, this.path('handoff.json'));
   }
 
   // --- checkpoints --------------------------------------------------------------------------
@@ -380,10 +391,10 @@ export class Store {
   }
 
   dropIndex(): void {
-    for (const suffix of ['', '-wal', '-shm']) rmSync(this.path(`index.db${suffix}`), { force: true });
+    for (const suffix of ['', '-wal', '-shm']) rmSync(this.path(`index.db${suffix}`), { force: true, maxRetries: 3 });
   }
 
   purge(): void {
-    rmSync(this.dir, { recursive: true, force: true });
+    rmSync(this.dir, { recursive: true, force: true, maxRetries: 3 });
   }
 }

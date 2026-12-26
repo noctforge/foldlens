@@ -1,6 +1,8 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
+import { readTranscriptEnds } from '../checkpoint/index.ts';
+import { uniformPath } from '../core/platform.ts';
 import { redact } from '../core/redact.ts';
 import { byteLen, commandSignature, errorHash, estimateTokens, looksFailed, shortHash } from '../core/text.ts';
 import { blocksOf, contextTokens, humanText, num, resultText, type TranscriptLine } from '../core/transcript.ts';
@@ -118,7 +120,8 @@ export function parseTranscript(lines: TranscriptLine[], path = ''): Session {
         const call = calls.get(b.tool_use_id ?? '') ?? { name: 'unknown', input: {} };
         const text = resultText(b.content);
         const command = typeof call.input['command'] === 'string' ? redact(call.input['command']) : undefined;
-        const file = [call.input['file_path'], call.input['notebook_path']].find((x): x is string => typeof x === 'string');
+        const target = [call.input['file_path'], call.input['notebook_path']].find((x): x is string => typeof x === 'string');
+        const file = target === undefined ? undefined : uniformPath(target);
         const signature = command !== undefined ? commandSignature(command) : file ? `${call.name} ${file}` : call.name;
         const isEdit = /^(?:Edit|Write|MultiEdit|NotebookEdit)$/.test(call.name);
         const view = command !== undefined && VIEW.test(signature);
@@ -201,7 +204,10 @@ export function savings(events: SessionEvent[]): Session['saved'] {
 
 const claudeDir = (): string => process.env['CLAUDE_CONFIG_DIR'] || join(homedir(), '.claude');
 
-/** Newest main transcript for this project. Claude Code names the folder after the path. */
+/** Local commands such as `/context` leave a transcript in which the model never answered. */
+const hasTurns = (path: string): boolean => readTranscriptEnds(path).some((l) => l.type === 'assistant' && l.message !== undefined && l.message.model !== '<synthetic>');
+
+/** Newest main transcript with at least one turn for this project. Claude Code names the folder after the path. */
 export function findTranscript(projectDir: string): string | null {
   const dir = join(claudeDir(), 'projects', resolve(projectDir).replace(/[^A-Za-z0-9]/g, '-'));
   try {
@@ -209,7 +215,9 @@ export function findTranscript(projectDir: string): string | null {
       readdirSync(dir)
         .filter((n) => n.endsWith('.jsonl'))
         .map((n) => join(dir, n))
-        .sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs)[0] ?? null
+        .map((file) => ({ file, mtime: statSync(file).mtimeMs }))
+        .sort((a, b) => b.mtime - a.mtime)
+        .find((x) => hasTurns(x.file))?.file ?? null
     );
   } catch {
     return null;
@@ -226,13 +234,13 @@ function subagentLines(transcript: string): TranscriptLine[] {
 
 /** Accepts a transcript or a FoldLens journal; with no path, finds the latest for the project. */
 export function loadSession(path: string | undefined, projectDir: string, store: Store): Session {
-  const file = path ? resolve(path) : (findTranscript(projectDir) ?? store.sessions()[0]?.path);
+  const file = path ? resolve(path) : (findTranscript(projectDir) ?? store.sessions().find((s) => store.toolCount(s.id) > 0)?.path);
   if (!file) throw new Error('no session found: pass a transcript path, or run "foldlens xray --sample" for a demo');
   const text = readFileSync(file, 'utf8');
   const records = parseJsonl<TranscriptLine & SessionEvent>(text);
   if (records.some((r) => r.e === 'tool')) return parseJournal(records as unknown as SessionEvent[], file);
   const session = parseTranscript([...records, ...subagentLines(file)], file);
-  if (session.contexts.length === 0) throw new Error(`${file} has no assistant turns or tool results`);
+  if (session.contexts.length === 0) throw new Error(`${file} has no assistant turns or tool results (only local commands such as /context?)`);
   if (session.id) session.saved = savings(store.events(session.id, 16 << 20));
   return session;
 }

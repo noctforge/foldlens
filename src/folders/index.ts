@@ -1,5 +1,6 @@
 import type { Config } from '../core/config.ts';
 import { BASH_INLINE_LIMIT } from '../core/native.ts';
+import { toLf } from '../core/platform.ts';
 import { redact } from '../core/redact.ts';
 import { byteLen, cleanTerminal, fmtBytes, isSourceView, isTargetedSelection } from '../core/text.ts';
 import type { Store } from '../store/store.ts';
@@ -103,7 +104,7 @@ export function foldAndArchive(req: FoldRequest, cfg: Config, store: Store): Fol
 export function foldOrBound(req: FoldRequest, cfg: Config, store: Store): { text: string; fold: FoldResult | null } {
   const fold = foldAndArchive(req, cfg, store);
   if (fold) return { text: fold.text, fold };
-  if (byteLen(req.text) <= BASH_INLINE_LIMIT) return { text: req.text, fold: null };
+  if (byteLen(req.text) <= BASH_INLINE_LIMIT) return { text: toLf(req.text), fold: null };
   const id = store.putArchive(req.text, { folder: 'generic', s: req.signature });
   const text = cleanTerminal(redact(req.text));
   const half = 6000;

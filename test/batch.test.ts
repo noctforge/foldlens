@@ -1,19 +1,20 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, linkSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, linkSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { fairShare, parseBatchHeader, parseSpec, runBatch, shorten } from '../src/batch/index.ts';
 import { confine, globCount, globToRegex, matchLines, statSummary } from '../src/batch/files.ts';
 import { testRun } from '../src/bench/fixtures.ts';
+import { realPath } from '../src/core/platform.ts';
 import { byteLen, commandSignature, errorHash } from '../src/core/text.ts';
 import { Store } from '../src/store/store.ts';
-import { allBytes, cfg, recall, tempDir } from './helpers.ts';
+import { allBytes, cfg, linkDir, linkFile, recall, tempDir } from './helpers.ts';
 
 const NODE = process.execPath;
 
 function setup(t: TestContext) {
-  const dir = realpathSync(tempDir(t));
+  const dir = realPath(tempDir(t));
   const root = join(dir, 'repo');
   mkdirSync(join(root, 'src/deep'), { recursive: true });
   writeFileSync(join(dir, 'outside.txt'), 'OUTSIDE\n');
@@ -45,8 +46,9 @@ test('batch: every step type in one call, numbered, in order', async (t) => {
 
 test('batch: no path leaves the root, by any route', async (t) => {
   const s = setup(t);
-  symlinkSync(join(s.dir, 'outside.txt'), join(s.root, 'link.txt'));
-  symlinkSync(s.dir, join(s.root, 'linkdir'));
+  // Without the right to create it, link.txt becomes a link to a folder: still a way out.
+  if (!linkFile(t, join(s.dir, 'outside.txt'), join(s.root, 'link.txt'))) linkDir(s.dir, join(s.root, 'link.txt'));
+  linkDir(s.dir, join(s.root, 'linkdir'));
   // A sibling folder whose name merely starts like the root.
   mkdirSync(`${s.root}-evil`);
   writeFileSync(`${s.root}-evil/x`, 'OUTSIDE');
@@ -182,7 +184,7 @@ test('batch: without a writable store nothing is cut or lost', async (t) => {
 
 test('batch: "no match" is an answer; a failure is named in the header for the hook', async (t) => {
   const s = setup(t);
-  assert.equal((await s.run([{ type: 'exec', argv: ['grep', 'nothing-like-this', 'src/a.ts'] }])).failed, 0);
+  assert.equal((await s.run([{ type: 'exec', argv: ['git', 'grep', '--no-index', 'nothing-like-this', 'src/a.ts'] }])).failed, 0);
   const program = 'console.error("TypeError: boom is not a function at all"); process.exit(2)';
   const r = await s.run([{ type: 'read_slice', path: 'missing' }, { type: 'exec', argv: [NODE, '-e', program] }]);
   const h = parseBatchHeader(r.text)!;
@@ -238,9 +240,14 @@ test('batch: a glob that could not look everywhere says so', async (t) => {
   assert.equal(r.failed, 1);
   assert.match(r.text, /not a folder/);
   if (process.getuid?.() === 0) return; // Permissions do not stop root.
-  chmodSync(join(s.root, 'src/deep'), 0);
+  const deep = join(s.root, 'src/deep');
+  const windows = process.platform === 'win32';
+  // Mode bits mean nothing on Windows: deny "list folder" to everyone instead.
+  if (windows) assert.equal(spawnSync('icacls', [deep, '/deny', '*S-1-1-0:(RD)']).status, 0);
+  else chmodSync(deep, 0);
   const part = await s.run([{ type: 'glob_count', pattern: '**/*.ts' }]);
-  chmodSync(join(s.root, 'src/deep'), 0o755);
+  if (windows) spawnSync('icacls', [deep, '/remove:d', '*S-1-1-0']);
+  else chmodSync(deep, 0o755);
   assert.match(part.text, /1 files \(incomplete: 1 folder could not be read\)/);
 });
 

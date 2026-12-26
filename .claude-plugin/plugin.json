@@ -1,6 +1,6 @@
 {
   "name": "foldlens",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Shows where your Claude Code quota went, folds noisy output once on first sight, and gently breaks overnight retry loops. Local and deterministic, no telemetry.",
   "author": { "name": "FoldLens contributors" },
   "homepage": "https://github.com/noctforge/foldlens",

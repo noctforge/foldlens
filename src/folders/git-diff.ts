@@ -52,6 +52,12 @@ export const gitDiff: Folder = {
       if (GENERATED.test(f.path) || f.hunks.length === 0) continue;
       if (budget <= 0) break;
       out.push(`--- ${f.path}`);
+      // Carriage returns are gone by now, so both sides would print the same and look like a mistake.
+      const side = (sign: string): string => f.hunks.map((h) => h.lines.filter((l) => l.startsWith(sign)).map((l) => l.slice(1)).join('\n')).join('\n@@\n');
+      if (f.add > 0 && f.add === f.del && side('+') === side('-')) {
+        out.push('only line endings changed');
+        continue;
+      }
       let left = Math.min(LINES_PER_FILE, budget);
       for (const h of f.hunks) {
         out.push(clip(h.header, 160));

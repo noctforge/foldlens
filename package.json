@@ -1,6 +1,6 @@
 {
   "name": "foldlens",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Quota X-Ray, cache-safe output folding and an overnight loop breaker for Claude Code. Local, deterministic, zero telemetry.",
   "license": "MIT",
   "type": "module",

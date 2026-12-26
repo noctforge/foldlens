@@ -30,6 +30,7 @@ Hooks, CLI and MCP server for Claude Code that show where quota went and keep no
 - `src/xray/`: `model.ts` parses, `analyze.ts` does the maths, `render.ts` prints (46 columns). `turns.ts` is the turn audit behind `--turns`.
 - `src/batch/`: many look-ups in one call. `spec.ts` validates, `files.ts` confines paths, `index.ts` runs and caps.
 - `src/ledger/`: dead ends across sessions. `src/handoff/`: `.foldlens/STATE.md`.
+- `src/core/platform.ts`, `src/core/program.ts`: everything specific to Windows. Paths go through `realPath` and `inside`, replacing a file through `replaceFile`, starting a program through `launch`.
 - `src/core/native.ts`: what Claude Code already truncates. Re-measure when it changes; savings are counted against it.
 
 Design reasons and measured Claude Code behaviour: `docs/DECISIONS.md`.
