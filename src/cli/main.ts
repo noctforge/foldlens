@@ -56,10 +56,18 @@ function bundlePath(): string | null {
   return existsSync(built) ? built : null;
 }
 
-function readSpec(path: string | undefined): string {
+async function readSpec(path: string | undefined): Promise<string> {
   if (path === undefined || path === '-') {
     if (process.stdin.isTTY) throw new Error(`usage: foldlens batch [FILE], or JSON on stdin. Example:\n${EXAMPLE}`);
-    return readFileSync(0, 'utf8');
+    // Not readFileSync: it holds everything a runaway writer sends, and fails with EAGAIN on a slow one.
+    const chunks: Buffer[] = [];
+    let n = 0;
+    for await (const chunk of process.stdin as AsyncIterable<Buffer>) {
+      n += chunk.length;
+      if (n > MAX_SPEC_BYTES) throw new Error(`the batch spec is larger than ${MAX_SPEC_BYTES / 1024}KB`);
+      chunks.push(chunk);
+    }
+    return Buffer.concat(chunks).toString('utf8');
   }
   const st = statSync(path);
   if (!st.isFile() || st.size > MAX_SPEC_BYTES) throw new Error(`the batch spec must be a file of at most ${MAX_SPEC_BYTES / 1024}KB`);
@@ -150,7 +158,7 @@ async function main(argv: string[]): Promise<number> {
       const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { root: { type: 'string' } } });
       const root = values.root === undefined ? projectDir : realpathSync(values.root);
       if (!statSync(root).isDirectory()) throw new Error('--root must be a folder');
-      const r = await runBatch(parseSpec(readSpec(positionals[0])), { root, cfg: config, store, recall: recallHint(projectDir, process.cwd()) });
+      const r = await runBatch(parseSpec(await readSpec(positionals[0])), { root, cfg: config, store, recall: recallHint(projectDir, process.cwd()) });
       print(r.text);
       // Failed steps are reported in the text. A non-zero exit would make Claude Code cut it to 10KB.
       return 0;

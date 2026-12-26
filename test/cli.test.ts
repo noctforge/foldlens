@@ -183,6 +183,11 @@ test('batch, ledger and handoff work from the bare bundle', (t) => {
   const bad = s.run(['batch'], '{"steps":');
   assert.equal(bad.status, 1);
   assert.match(bad.stderr, /not valid JSON[\s\S]*Example/);
+  // An endless writer: only a reader that stops at the limit ever returns.
+  const endless = spawnSync('bash', ['-c', `yes | "${process.execPath}" "${s.bundle}" batch`], { cwd: s.repo, env: s.env, encoding: 'utf8', timeout: 8000 });
+  assert.match(endless.stderr, /larger than 256KB/);
+  const slow = spawnSync('bash', ['-c', `(sleep 0.5; echo '{"steps":[{"type":"glob_count","pattern":"*"}]}') | "${process.execPath}" "${s.bundle}" batch`], { cwd: s.repo, env: s.env, encoding: 'utf8', timeout: 8000 });
+  assert.match(slow.stdout, /^\[FoldLens batch\] 1 steps, 0 failed/, slow.stderr);
 
   assert.match(s.run(['ledger', 'list']).stdout, /no dead ends/);
   assert.match(s.run(['ledger', 'add', '--note', 'uses the wrong uniform', '--', 'node', 'render.mjs', '--frame', '7']).stdout, /recorded/);

@@ -115,6 +115,15 @@ export function parseJsonl<T>(text: string): T[] {
   return out;
 }
 
+/** `wx` never follows a link: a dangling one looks like a missing file, and writing would create its target. */
+export function ignoreSelf(dir: string): void {
+  try {
+    writeFileSync(join(dir, '.gitignore'), '*\n', { mode: 0o600, flag: 'wx' });
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
+  }
+}
+
 export class Store {
   readonly dir: string;
 
@@ -138,7 +147,7 @@ export class Store {
     }
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     // Belt and braces: the store ignores itself even if the repo's .gitignore was never updated.
-    if (!existsSync(this.path('.gitignore'))) writeFileSync(this.path('.gitignore'), '*\n', { mode: 0o600 });
+    ignoreSelf(this.dir);
   }
 
   private append(file: string, record: unknown, sub = ''): void {

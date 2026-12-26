@@ -7,12 +7,16 @@ import type { DeadEnd, SessionEvent, Store, ToolEvent } from '../store/store.ts'
 const NOTE_MAX = 200;
 const LIST_MAX_BYTES = 4000;
 
+/** A batch header carries signatures sanitized, so entries are filed that way whoever reports them. */
+const keyOf = (signature: string): string => sanitizeInline(signature, 140);
+
 const cleanNote = (note: string): string => sanitizeInline(redact(note), NOTE_MAX);
 
-/** Same command and error first, then an entry added by hand for the command as a whole. */
+/** Same command and error, or an entry added by hand for the command as a whole. Open ones win over history. */
 function lookup(store: Store, signature: string, hash: string): DeadEnd | undefined {
-  const mine = store.deadEnds(signature).filter((d) => d.signature === signature);
-  return mine.find((d) => d.errorHash === hash) ?? mine.find((d) => d.errorHash === '');
+  const mine = store.deadEnds(keyOf(signature)).filter((d) => d.signature === keyOf(signature));
+  const exact = mine.find((d) => d.errorHash === hash);
+  return exact && exact.fixed === undefined ? exact : (mine.find((d) => d.errorHash === '' && d.fixed === undefined) ?? exact);
 }
 
 /**
@@ -34,11 +38,11 @@ export function recordFailure(store: Store, sessionId: string, events: SessionEv
   const turn = store.toolCount(sessionId);
   const ec = current.ec ?? prev?.ec;
   const entry: DeadEnd = {
-    signature: current.s,
+    signature: keyOf(current.s),
     errorHash: prev?.errorHash ?? current.h,
     attempts: (prev?.attempts ?? 0) + (known ? 1 : same.length),
     // A note may sit on a sibling entry: an error pasted by hand rarely hashes like the full output.
-    shortNote: prev?.shortNote || (store.deadEnds(current.s).find((d) => d.fixed === undefined && d.shortNote !== '')?.shortNote ?? ''),
+    shortNote: prev?.shortNote || (store.deadEnds(keyOf(current.s)).find((d) => d.fixed === undefined && d.shortNote !== '')?.shortNote ?? ''),
     firstTurn: prev?.firstTurn ?? turn - (tools.length - 1 - tools.indexOf(same[0]!)),
     lastTurn: turn,
     firstSeen: prev?.firstSeen ?? same[0]!.t,
@@ -57,7 +61,8 @@ export function knownDeadEnd(store: Store, signature: string, hash: string): Dea
 
 /** The command works now. Entries without an error hash describe an approach, so they stay. */
 export function markFixed(store: Store, signature: string): void {
-  for (const d of store.deadEnds(signature)) if (d.signature === signature && d.errorHash !== '' && d.fixed === undefined) store.putDeadEnd({ ...d, fixed: Date.now() });
+  const key = keyOf(signature);
+  for (const d of store.deadEnds(key)) if (d.signature === key && d.errorHash !== '' && d.fixed === undefined) store.putDeadEnd({ ...d, fixed: Date.now() });
 }
 
 /**
@@ -65,7 +70,7 @@ export function markFixed(store: Store, signature: string): void {
  * note; an approach recorded by hand (no error hash) counts one more attempt each time.
  */
 export function addDeadEnd(store: Store, command: string, opts: { error?: string | undefined; note?: string | undefined }): DeadEnd {
-  const signature = commandSignature(redact(command));
+  const signature = keyOf(commandSignature(redact(command)));
   if (signature === '') throw new Error('usage: foldlens ledger add [--note TEXT] [--error TEXT] -- COMMAND OR APPROACH');
   const mine = store.deadEnds(signature).filter((d) => d.signature === signature);
   const hash = opts.error ? errorHash(redact(opts.error), signature) : (mine.find((d) => d.fixed === undefined)?.errorHash ?? '');
@@ -122,7 +127,7 @@ export function listDeadEnds(store: Store): string {
 
 /** Exact command first; otherwise any entry whose command or note contains the text. */
 export function checkDeadEnd(store: Store, query: string): string {
-  const signature = commandSignature(redact(query));
+  const signature = keyOf(commandSignature(redact(query)));
   if (signature === '') throw new Error('usage: foldlens ledger check -- COMMAND OR TEXT');
   const open = openDeadEnds(store);
   const exact = open.filter((d) => d.signature === signature);

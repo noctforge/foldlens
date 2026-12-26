@@ -15,6 +15,11 @@ const HASH_MAX_BYTES = 512 * 1024 * 1024;
 const WALK_MAX_ENTRIES = 200_000;
 const NAMES_SHOWN = 12;
 
+/** `deadline` is a Date.now() value. Hashing and walking are synchronous, so they have to look themselves. */
+export function checkTime(deadline: number): void {
+  if (Date.now() >= deadline) throw new Error('skipped: the time for this batch is used up (raise "timeout_s", or run long commands on their own in the background)');
+}
+
 export interface StepOutput {
   title: string;
   body: string;
@@ -103,7 +108,8 @@ export function readSlice(root: string, step: Extract<Step, { type: 'read_slice'
   return { title, body, failed: false, ...(full === body ? {} : { full }) };
 }
 
-function describeFile(root: string, p: string): string {
+function describeFile(root: string, p: string, deadline: number): string {
+  checkTime(deadline);
   const real = confine(root, p);
   try {
     return `${p}: directory, ${readdirSync(real).length} entries`;
@@ -118,6 +124,7 @@ function describeFile(root: string, p: string): string {
     let last = 10;
     let binary = false;
     for (let n = 0, at = 0; (n = readSync(fd, buf, 0, buf.length, at)) > 0; at += n) {
+      checkTime(deadline);
       const part = buf.subarray(0, n);
       hash.update(part);
       if (at === 0) binary = part.subarray(0, 8192).includes(0);
@@ -129,11 +136,11 @@ function describeFile(root: string, p: string): string {
   });
 }
 
-export function statSummary(root: string, step: Extract<Step, { type: 'stat_summary' }>): StepOutput {
+export function statSummary(root: string, step: Extract<Step, { type: 'stat_summary' }>, deadline = Infinity): StepOutput {
   let failures = 0;
   const lines = step.paths.map((p) => {
     try {
-      return describeFile(root, p);
+      return describeFile(root, p, deadline);
     } catch (e) {
       failures++;
       const message = (e as Error).message;
@@ -172,7 +179,7 @@ export function globToRegex(glob: string): string {
   return `^${out}$`;
 }
 
-export function globCount(root: string, step: Extract<Step, { type: 'glob_count' }>): StepOutput {
+export function globCount(root: string, step: Extract<Step, { type: 'glob_count' }>, deadline = Infinity): StepOutput {
   const { pattern } = step;
   if (isAbsolute(pattern) || pattern.split(/[\\/]/).includes('..')) throw new Error('the pattern must be relative and must not contain "..": use "path" for the folder');
   const base = confine(root, step.path ?? '.');
@@ -180,12 +187,17 @@ export function globCount(root: string, step: Extract<Step, { type: 'glob_count'
   const files: string[] = [];
   const queue = [base];
   let seen = 0;
+  let unread = 0;
   while (queue.length && seen < WALK_MAX_ENTRIES) {
+    checkTime(deadline);
     const dir = queue.pop()!;
     let entries;
     try {
       entries = readdirSync(dir, { withFileTypes: true });
-    } catch {
+    } catch (e) {
+      // A count of zero must mean "nothing there", never "could not look".
+      if (dir === base) throw new Error(`"${clip(step.path ?? '.', 120)}": ${(e as NodeJS.ErrnoException).code === 'ENOTDIR' ? 'not a folder' : 'not accessible'}`);
+      unread++;
       continue;
     }
     for (const e of entries) {
@@ -203,8 +215,9 @@ export function globCount(root: string, step: Extract<Step, { type: 'glob_count'
   }
   const kinds = [...byExt].sort((a, b) => b[1] - a[1]).slice(0, 8).map(([e, n]) => `${e} ${n}`).join(', ');
   const more = hits.length > NAMES_SHOWN;
+  const gaps = [...(seen >= WALK_MAX_ENTRIES ? [`stopped after ${WALK_MAX_ENTRIES} entries`] : []), ...(unread ? [`${unread} folder${unread > 1 ? 's' : ''} could not be read`] : [])];
   return {
-    title: `glob_count ${pattern}${step.path ? ` in ${step.path}` : ''}: ${hits.length} files${seen >= WALK_MAX_ENTRIES ? ` (stopped after ${WALK_MAX_ENTRIES} entries)` : ''}`,
+    title: `glob_count ${pattern}${step.path ? ` in ${step.path}` : ''}: ${hits.length} files${gaps.length ? ` (incomplete: ${gaps.join(', ')})` : ''}`,
     body: [...(byExt.size > 1 ? [`by type: ${kinds}`] : []), ...hits.slice(0, NAMES_SHOWN), ...(more ? [`(+${hits.length - NAMES_SHOWN} more)`] : [])].join('\n'),
     failed: false,
     ...(more ? { full: hits.join('\n') } : {}),

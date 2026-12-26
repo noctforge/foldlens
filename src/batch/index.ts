@@ -12,7 +12,7 @@ import { foldAndArchive, type FoldResult } from '../folders/index.ts';
 import { clip } from '../folders/shared.ts';
 import { describeAttempts, knownDeadEnd, markFixed } from '../ledger/index.ts';
 import type { Store } from '../store/store.ts';
-import { confine, globCount, readSlice, statSummary, type StepOutput } from './files.ts';
+import { checkTime, confine, globCount, readSlice, statSummary, type StepOutput } from './files.ts';
 import { DEFAULT_OUTPUT_BYTES, parseStep, type BatchSpec, type Step } from './spec.ts';
 
 export { parseSpec, EXAMPLE, MAX_SPEC_BYTES } from './spec.ts';
@@ -83,18 +83,25 @@ async function runExec(step: Extract<Step, { type: 'exec' }>, remainingMs: numbe
   };
 }
 
-async function runStep(raw: unknown, remainingMs: number, o: BatchOptions): Promise<Outcome> {
+async function runStep(raw: unknown, deadline: number, o: BatchOptions): Promise<Outcome> {
   let what = typeof raw === 'object' && raw !== null && typeof (raw as { type?: unknown }).type === 'string' ? oneLine((raw as { type: string }).type, 30) : 'step';
   try {
     const step = parseStep(raw);
     if (step.type === 'exec') {
       what = `exec ${oneLine(step.argv.join(' '))}`;
-      if (remainingMs <= 0) throw new Error('skipped: the time for this batch is used up (raise "timeout_s", or run long commands on their own in the background)');
-      return await runExec(step, remainingMs, o);
+      checkTime(deadline);
+      return await runExec(step, deadline - Date.now(), o);
     }
-    what = `${step.type} ${oneLine(step.type === 'read_slice' ? step.path : step.type === 'glob_count' ? step.pattern : step.paths.join(' '))}`;
-    const out = step.type === 'read_slice' ? readSlice(o.root, step, o.cfg.maxInputBytes) : step.type === 'glob_count' ? globCount(o.root, step) : statSummary(o.root, step);
+    what = `${step.type} ${oneLine(step.type === 'read_slice' ? step.path : step.type === 'glob_count' ? `${step.pattern}${step.path ? ` in ${step.path}` : ''}` : step.paths.join(' '))}`;
+    checkTime(deadline);
+    const out = step.type === 'read_slice' ? readSlice(o.root, step, o.cfg.maxInputBytes) : step.type === 'glob_count' ? globCount(o.root, step, deadline) : statSummary(o.root, step, deadline);
     const body = redact(out.body);
+    // The hook only sees which step failed, so a step that works is reported to the ledger from here.
+    try {
+      if (!out.failed) markFixed(o.store, what);
+    } catch (e) {
+      o.store.logError('batch', e);
+    }
     return { kind: 'file', ...out, title: oneLine(out.title, 240), body, signature: what, ...(out.failed ? { hash: errorHash(body, what) } : {}) };
   } catch (e) {
     const message = oneLine(e instanceof Error ? e.message : String(e), 400);
@@ -147,7 +154,7 @@ export async function runBatch(spec: BatchSpec, o: BatchOptions): Promise<BatchR
   const asked = spec.steps.reduce<number>((a, s) => a + (typeof (s as { timeout_s?: unknown } | null)?.timeout_s === 'number' ? (s as { timeout_s: number }).timeout_s : 0), 0);
   const deadline = Date.now() + (spec.timeout_s ?? Math.max(BATCH_TIMEOUT_S, Math.min(asked, 86_400))) * 1000;
   const done: Outcome[] = [];
-  for (const raw of spec.steps) done.push(await runStep(raw, deadline - Date.now(), o));
+  for (const raw of spec.steps) done.push(await runStep(raw, deadline, o));
 
   const failures = done.filter((d) => d.failed);
   // A program that failed says more than a path that was not found.

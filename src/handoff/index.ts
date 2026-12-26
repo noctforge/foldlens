@@ -9,7 +9,7 @@ import { redact } from '../core/redact.ts';
 import { byteLen, sanitizeInline } from '../core/text.ts';
 import { humanText, type TranscriptLine } from '../core/transcript.ts';
 import { describeAttempts, openDeadEnds } from '../ledger/index.ts';
-import type { DeadEnd, SessionEvent, Store, ToolEvent } from '../store/store.ts';
+import { ignoreSelf, type DeadEnd, type SessionEvent, type Store, type ToolEvent } from '../store/store.ts';
 
 export const STATE_FILE = '.foldlens/STATE.md';
 export const STATE_MAX_BYTES = 2048;
@@ -108,10 +108,10 @@ export function buildState(opts: { stated: Stated; lines: TranscriptLine[]; even
 function writeState(projectDir: string, text: string): string {
   const dir = join(projectDir, '.foldlens');
   const file = join(projectDir, STATE_FILE);
-  for (const p of [dir, file]) if (lstatSync(p, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error(`refusing to write through symlink ${p}`);
+  for (const p of [dir, file, join(dir, '.gitignore')]) if (lstatSync(p, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error(`refusing to write through symlink ${p}`);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   // The folder ignores itself, so a local store outside the repo does not leave this one unignored.
-  if (!existsSync(join(dir, '.gitignore'))) writeFileSync(join(dir, '.gitignore'), '*\n', { mode: 0o600 });
+  ignoreSelf(dir);
   const tmp = `${file}.${process.pid}.tmp`;
   writeFileSync(tmp, text, { mode: 0o600 });
   renameSync(tmp, file);

@@ -1099,10 +1099,12 @@ async function execFolded(opts) {
 // src/ledger/index.ts
 var NOTE_MAX = 200;
 var LIST_MAX_BYTES = 4e3;
+var keyOf = (signature) => sanitizeInline(signature, 140);
 var cleanNote = (note) => sanitizeInline(redact(note), NOTE_MAX);
 function lookup(store, signature, hash) {
-  const mine = store.deadEnds(signature).filter((d) => d.signature === signature);
-  return mine.find((d) => d.errorHash === hash) ?? mine.find((d) => d.errorHash === "");
+  const mine = store.deadEnds(keyOf(signature)).filter((d) => d.signature === keyOf(signature));
+  const exact = mine.find((d) => d.errorHash === hash);
+  return exact && exact.fixed === void 0 ? exact : mine.find((d) => d.errorHash === "" && d.fixed === void 0) ?? exact;
 }
 function recordFailure(store, sessionId, events, cfg) {
   const tools = events.filter((e) => e.e === "tool");
@@ -1116,11 +1118,11 @@ function recordFailure(store, sessionId, events, cfg) {
   const turn = store.toolCount(sessionId);
   const ec = current.ec ?? prev?.ec;
   const entry = {
-    signature: current.s,
+    signature: keyOf(current.s),
     errorHash: prev?.errorHash ?? current.h,
     attempts: (prev?.attempts ?? 0) + (known ? 1 : same.length),
     // A note may sit on a sibling entry: an error pasted by hand rarely hashes like the full output.
-    shortNote: prev?.shortNote || (store.deadEnds(current.s).find((d) => d.fixed === void 0 && d.shortNote !== "")?.shortNote ?? ""),
+    shortNote: prev?.shortNote || (store.deadEnds(keyOf(current.s)).find((d) => d.fixed === void 0 && d.shortNote !== "")?.shortNote ?? ""),
     firstTurn: prev?.firstTurn ?? turn - (tools.length - 1 - tools.indexOf(same[0])),
     lastTurn: turn,
     firstSeen: prev?.firstSeen ?? same[0].t,
@@ -1136,10 +1138,11 @@ function knownDeadEnd(store, signature, hash) {
   return d?.fixed === void 0 ? d : void 0;
 }
 function markFixed(store, signature) {
-  for (const d of store.deadEnds(signature)) if (d.signature === signature && d.errorHash !== "" && d.fixed === void 0) store.putDeadEnd({ ...d, fixed: Date.now() });
+  const key = keyOf(signature);
+  for (const d of store.deadEnds(key)) if (d.signature === key && d.errorHash !== "" && d.fixed === void 0) store.putDeadEnd({ ...d, fixed: Date.now() });
 }
 function addDeadEnd(store, command, opts) {
-  const signature = commandSignature(redact(command));
+  const signature = keyOf(commandSignature(redact(command)));
   if (signature === "") throw new Error("usage: foldlens ledger add [--note TEXT] [--error TEXT] -- COMMAND OR APPROACH");
   const mine = store.deadEnds(signature).filter((d) => d.signature === signature);
   const hash = opts.error ? errorHash(redact(opts.error), signature) : mine.find((d) => d.fixed === void 0)?.errorHash ?? "";
@@ -1189,7 +1192,7 @@ function listDeadEnds(store) {
 ${renderDeadEnds(open)}` : "no dead ends recorded";
 }
 function checkDeadEnd(store, query) {
-  const signature = commandSignature(redact(query));
+  const signature = keyOf(commandSignature(redact(query)));
   if (signature === "") throw new Error("usage: foldlens ledger check -- COMMAND OR TEXT");
   const open = openDeadEnds(store);
   const exact = open.filter((d) => d.signature === signature);
@@ -1381,6 +1384,9 @@ var MAX_LINE2 = 1e3;
 var HASH_MAX_BYTES = 512 * 1024 * 1024;
 var WALK_MAX_ENTRIES = 2e5;
 var NAMES_SHOWN = 12;
+function checkTime(deadline) {
+  if (Date.now() >= deadline) throw new Error('skipped: the time for this batch is used up (raise "timeout_s", or run long commands on their own in the background)');
+}
 var inside = (root, path) => path === root || path.startsWith(root.endsWith(sep) ? root : root + sep);
 function confine(root, p) {
   const refuse = () => {
@@ -1448,7 +1454,8 @@ function readSlice(root, step, maxBytes) {
   const full = picked.join("\n");
   return { title, body, failed: false, ...full === body ? {} : { full } };
 }
-function describeFile(root, p) {
+function describeFile(root, p, deadline) {
+  checkTime(deadline);
   const real2 = confine(root, p);
   try {
     return `${p}: directory, ${readdirSync(real2).length} entries`;
@@ -1463,6 +1470,7 @@ function describeFile(root, p) {
     let last = 10;
     let binary = false;
     for (let n2 = 0, at = 0; (n2 = readSync(fd, buf, 0, buf.length, at)) > 0; at += n2) {
+      checkTime(deadline);
       const part = buf.subarray(0, n2);
       hash.update(part);
       if (at === 0) binary = part.subarray(0, 8192).includes(0);
@@ -1473,11 +1481,11 @@ function describeFile(root, p) {
     return `${p}: ${binary ? "binary" : `${lines} lines`}, ${st.size} bytes, sha256 ${hash.digest("hex").slice(0, 16)}`;
   });
 }
-function statSummary(root, step) {
+function statSummary(root, step, deadline = Infinity) {
   let failures = 0;
   const lines = step.paths.map((p) => {
     try {
-      return describeFile(root, p);
+      return describeFile(root, p, deadline);
     } catch (e) {
       failures++;
       const message = e.message;
@@ -1513,7 +1521,7 @@ function globToRegex(glob) {
   }
   return `^${out}$`;
 }
-function globCount(root, step) {
+function globCount(root, step, deadline = Infinity) {
   const { pattern } = step;
   if (isAbsolute(pattern) || pattern.split(/[\\/]/).includes("..")) throw new Error('the pattern must be relative and must not contain "..": use "path" for the folder');
   const base = confine(root, step.path ?? ".");
@@ -1521,12 +1529,16 @@ function globCount(root, step) {
   const files = [];
   const queue = [base];
   let seen = 0;
+  let unread = 0;
   while (queue.length && seen < WALK_MAX_ENTRIES) {
+    checkTime(deadline);
     const dir = queue.pop();
     let entries;
     try {
       entries = readdirSync(dir, { withFileTypes: true });
-    } catch {
+    } catch (e) {
+      if (dir === base) throw new Error(`"${clip(step.path ?? ".", 120)}": ${e.code === "ENOTDIR" ? "not a folder" : "not accessible"}`);
+      unread++;
       continue;
     }
     for (const e of entries) {
@@ -1543,8 +1555,9 @@ function globCount(root, step) {
   }
   const kinds = [...byExt].sort((a, b) => b[1] - a[1]).slice(0, 8).map(([e, n2]) => `${e} ${n2}`).join(", ");
   const more = hits.length > NAMES_SHOWN;
+  const gaps = [...seen >= WALK_MAX_ENTRIES ? [`stopped after ${WALK_MAX_ENTRIES} entries`] : [], ...unread ? [`${unread} folder${unread > 1 ? "s" : ""} could not be read`] : []];
   return {
-    title: `glob_count ${pattern}${step.path ? ` in ${step.path}` : ""}: ${hits.length} files${seen >= WALK_MAX_ENTRIES ? ` (stopped after ${WALK_MAX_ENTRIES} entries)` : ""}`,
+    title: `glob_count ${pattern}${step.path ? ` in ${step.path}` : ""}: ${hits.length} files${gaps.length ? ` (incomplete: ${gaps.join(", ")})` : ""}`,
     body: [...byExt.size > 1 ? [`by type: ${kinds}`] : [], ...hits.slice(0, NAMES_SHOWN), ...more ? [`(+${hits.length - NAMES_SHOWN} more)`] : []].join("\n"),
     failed: false,
     ...more ? { full: hits.join("\n") } : {}
@@ -1672,18 +1685,24 @@ ${output}`), signature) : void 0;
     ...fold2 ? { id: fold2.id } : {}
   };
 }
-async function runStep(raw, remainingMs, o) {
+async function runStep(raw, deadline, o) {
   let what = typeof raw === "object" && raw !== null && typeof raw.type === "string" ? oneLine(raw.type, 30) : "step";
   try {
     const step = parseStep(raw);
     if (step.type === "exec") {
       what = `exec ${oneLine(step.argv.join(" "))}`;
-      if (remainingMs <= 0) throw new Error('skipped: the time for this batch is used up (raise "timeout_s", or run long commands on their own in the background)');
-      return await runExec(step, remainingMs, o);
+      checkTime(deadline);
+      return await runExec(step, deadline - Date.now(), o);
     }
-    what = `${step.type} ${oneLine(step.type === "read_slice" ? step.path : step.type === "glob_count" ? step.pattern : step.paths.join(" "))}`;
-    const out = step.type === "read_slice" ? readSlice(o.root, step, o.cfg.maxInputBytes) : step.type === "glob_count" ? globCount(o.root, step) : statSummary(o.root, step);
+    what = `${step.type} ${oneLine(step.type === "read_slice" ? step.path : step.type === "glob_count" ? `${step.pattern}${step.path ? ` in ${step.path}` : ""}` : step.paths.join(" "))}`;
+    checkTime(deadline);
+    const out = step.type === "read_slice" ? readSlice(o.root, step, o.cfg.maxInputBytes) : step.type === "glob_count" ? globCount(o.root, step, deadline) : statSummary(o.root, step, deadline);
     const body = redact(out.body);
+    try {
+      if (!out.failed) markFixed(o.store, what);
+    } catch (e) {
+      o.store.logError("batch", e);
+    }
     return { kind: "file", ...out, title: oneLine(out.title, 240), body, signature: what, ...out.failed ? { hash: errorHash(body, what) } : {} };
   } catch (e) {
     const message = oneLine(e instanceof Error ? e.message : String(e), 400);
@@ -1730,7 +1749,7 @@ async function runBatch(spec, o) {
   const asked = spec.steps.reduce((a, s2) => a + (typeof s2?.timeout_s === "number" ? s2.timeout_s : 0), 0);
   const deadline = Date.now() + (spec.timeout_s ?? Math.max(BATCH_TIMEOUT_S, Math.min(asked, 86400))) * 1e3;
   const done = [];
-  for (const raw of spec.steps) done.push(await runStep(raw, deadline - Date.now(), o));
+  for (const raw of spec.steps) done.push(await runStep(raw, deadline, o));
   const failures = done.filter((d) => d.failed);
   const program = done.findIndex((d) => d.failed && d.kind === "output");
   const at = program >= 0 ? program : done.findIndex((d) => d.failed);
@@ -1920,6 +1939,13 @@ function parseJsonl(text) {
   }
   return out;
 }
+function ignoreSelf(dir) {
+  try {
+    writeFileSync(join5(dir, ".gitignore"), "*\n", { mode: 384, flag: "wx" });
+  } catch (e) {
+    if (e.code !== "EEXIST") throw e;
+  }
+}
 var Store = class _Store {
   dir;
   constructor(dir) {
@@ -1938,7 +1964,7 @@ var Store = class _Store {
       return;
     }
     mkdirSync(dir, { recursive: true, mode: 448 });
-    if (!existsSync3(this.path(".gitignore"))) writeFileSync(this.path(".gitignore"), "*\n", { mode: 384 });
+    ignoreSelf(this.dir);
   }
   append(file, record, sub = "") {
     this.ensure(sub);
@@ -2309,9 +2335,9 @@ ${(chosen[i].length ? chosen[i] : ["not recorded"]).map((x) => `- ${x}
 function writeState(projectDir, text) {
   const dir = join6(projectDir, ".foldlens");
   const file = join6(projectDir, STATE_FILE);
-  for (const p of [dir, file]) if (lstatSync2(p, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error(`refusing to write through symlink ${p}`);
+  for (const p of [dir, file, join6(dir, ".gitignore")]) if (lstatSync2(p, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error(`refusing to write through symlink ${p}`);
   mkdirSync2(dir, { recursive: true, mode: 448 });
-  if (!existsSync4(join6(dir, ".gitignore"))) writeFileSync2(join6(dir, ".gitignore"), "*\n", { mode: 384 });
+  ignoreSelf(dir);
   const tmp = `${file}.${process.pid}.tmp`;
   writeFileSync2(tmp, text, { mode: 384 });
   renameSync2(tmp, file);
@@ -4131,11 +4157,18 @@ function bundlePath() {
   const built = fileURLToPath(new URL("../../dist/foldlens.mjs", import.meta.url));
   return existsSync8(built) ? built : null;
 }
-function readSpec(path) {
+async function readSpec(path) {
   if (path === void 0 || path === "-") {
     if (process.stdin.isTTY) throw new Error(`usage: foldlens batch [FILE], or JSON on stdin. Example:
 ${EXAMPLE}`);
-    return readFileSync9(0, "utf8");
+    const chunks = [];
+    let n2 = 0;
+    for await (const chunk of process.stdin) {
+      n2 += chunk.length;
+      if (n2 > MAX_SPEC_BYTES) throw new Error(`the batch spec is larger than ${MAX_SPEC_BYTES / 1024}KB`);
+      chunks.push(chunk);
+    }
+    return Buffer.concat(chunks).toString("utf8");
   }
   const st = statSync4(path);
   if (!st.isFile() || st.size > MAX_SPEC_BYTES) throw new Error(`the batch spec must be a file of at most ${MAX_SPEC_BYTES / 1024}KB`);
@@ -4230,7 +4263,7 @@ ${failed} problem(s) found` : "\nAll good");
       const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { root: { type: "string" } } });
       const root = values.root === void 0 ? projectDir : realpathSync5(values.root);
       if (!statSync4(root).isDirectory()) throw new Error("--root must be a folder");
-      const r = await runBatch(parseSpec(readSpec(positionals[0])), { root, cfg: config, store, recall: recallHint(projectDir, process.cwd()) });
+      const r = await runBatch(parseSpec(await readSpec(positionals[0])), { root, cfg: config, store, recall: recallHint(projectDir, process.cwd()) });
       print(r.text);
       return 0;
     }

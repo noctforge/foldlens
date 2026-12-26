@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, linkSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, linkSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { fairShare, parseBatchHeader, parseSpec, runBatch, shorten } from '../src/batch/index.ts';
-import { confine, globToRegex, matchLines } from '../src/batch/files.ts';
+import { confine, globCount, globToRegex, matchLines, statSummary } from '../src/batch/files.ts';
 import { testRun } from '../src/bench/fixtures.ts';
 import { byteLen, commandSignature, errorHash } from '../src/core/text.ts';
 import { Store } from '../src/store/store.ts';
@@ -219,4 +219,36 @@ test('batch: glob syntax, fair shares, shortening', () => {
   const cut = shorten(body, 600, 'output', 'ID');
   assert.ok(byteLen(cut) <= 600);
   for (const x of ['row 0', 'fatal: middle', 'row 199', 'all in ID']) assert.ok(cut.includes(x), x);
+});
+
+test('batch: the time limit covers hashing and walking, not only programs', async (t) => {
+  const s = setup(t);
+  const late = statSummary(s.root, { type: 'stat_summary', paths: ['src/a.ts'] }, Date.now() - 1);
+  assert.ok(late.failed);
+  assert.match(late.body, /time for this batch/);
+  assert.throws(() => globCount(s.root, { type: 'glob_count', pattern: '**' }, Date.now() - 1), /time for this batch/);
+  const r = await s.run([{ type: 'exec', argv: [NODE, '-e', 'setInterval(()=>{},1e3)'] }, { type: 'stat_summary', paths: ['src/a.ts'] }, { type: 'glob_count', pattern: '**' }, { type: 'read_slice', path: 'src/a.ts' }], { timeout_s: 1 });
+  assert.equal(r.failed, 4);
+  assert.equal(r.text.match(/skipped: the time for this batch/g)!.length, 3);
+});
+
+test('batch: a glob that could not look everywhere says so', async (t) => {
+  const s = setup(t);
+  const r = await s.run([{ type: 'glob_count', pattern: '*', path: 'src/a.ts' }]);
+  assert.equal(r.failed, 1);
+  assert.match(r.text, /not a folder/);
+  if (process.getuid?.() === 0) return; // Permissions do not stop root.
+  chmodSync(join(s.root, 'src/deep'), 0);
+  const part = await s.run([{ type: 'glob_count', pattern: '**/*.ts' }]);
+  chmodSync(join(s.root, 'src/deep'), 0o755);
+  assert.match(part.text, /1 files \(incomplete: 1 folder could not be read\)/);
+});
+
+test('batch: a step that works again closes its dead end, whatever its type', async (t) => {
+  const s = setup(t);
+  const now = Date.now();
+  const steps = [{ type: 'read_slice', path: 'src/a.ts' }, { type: 'stat_summary', paths: ['src/a.ts', 'src'] }, { type: 'glob_count', pattern: '**/*.ts' }, { type: 'exec', argv: [NODE, '-e', '1 < 2'] }];
+  for (const signature of ['read_slice src/a.ts', 'stat_summary src/a.ts src', 'glob_count **/*.ts', `${NODE.replace(/\d+/g, '#')} -e # #`]) s.store.putDeadEnd({ signature, errorHash: 'ab12ab12ab12', attempts: 3, shortNote: '', firstTurn: 1, lastTurn: 3, firstSeen: now, lastSeen: now, session: 's' });
+  assert.equal((await s.run(steps)).failed, 0);
+  assert.deepEqual(s.store.deadEnds().filter((d) => d.fixed === undefined).map((d) => d.signature), []);
 });

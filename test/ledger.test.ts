@@ -87,6 +87,16 @@ test('ledger: a file that can be edited or shown again closes its entry too', (t
   assert.equal(openDeadEnds(p.store).length, 0);
 });
 
+test('ledger: an open entry added by hand wins over a fixed one with the same error', (t) => {
+  const p = project(t);
+  for (let i = 0; i < 3; i++) p.fail(RENDER, boom(i));
+  p.bash(RENDER, 'fine');
+  addDeadEnd(p.store, RENDER, { note: 'only works with the old driver' });
+  const later = p.send({ session_id: 'sess-2', hook_event_name: 'PostToolUseFailure', tool_name: 'Bash', tool_input: { command: RENDER }, error: boom(4) });
+  assert.match(later.additionalContext, /recorded dead end.*only works with the old driver/);
+  assert.equal(openDeadEnds(p.store).length, 1);
+});
+
 test('ledger add: deduplicates, updates notes, cleans what it stores', (t) => {
   const p = project(t);
   addDeadEnd(p.store, 'npm run bake -- --quality 9', { note: 'first' });
@@ -207,4 +217,14 @@ test('handoff: never writes through a symlink', (t) => {
   symlinkSync(join(p.dir, 'elsewhere'), join(p.dir, '.foldlens'));
   assert.throws(() => handoff(p.dir, p.store, {}, { recall: 'r' }), /symlink/);
   assert.deepEqual(readdirSync(join(p.dir, 'elsewhere')), []);
+
+  // A dangling link looks like a missing file, and writing to it would create its target.
+  const q = project(t);
+  mkdirSync(join(q.dir, '.foldlens'));
+  symlinkSync(join(q.dir, 'made-by-link'), join(q.dir, '.foldlens/.gitignore'));
+  assert.throws(() => handoff(q.dir, q.store, {}, { recall: 'r' }), /symlink/);
+  mkdirSync(q.store.dir, { recursive: true });
+  symlinkSync(join(q.dir, 'made-by-link'), join(q.store.dir, '.gitignore'));
+  q.store.putArchive('text', { folder: 'log', s: 'make x' });
+  assert.equal(existsSync(join(q.dir, 'made-by-link')), false);
 });
