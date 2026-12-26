@@ -1,1 +1,194 @@
-# foldlens
+# FoldLens
+
+**See where your Claude Code quota went, and keep it from going there again.**
+
+For Pro and Max users who hit the 5-hour or weekly limit, on a laptop and in overnight cloud sessions started from a phone. Local and deterministic: no LLM calls, no telemetry, no runtime dependencies.
+
+## The problem
+
+Every turn re-reads the whole context. In a 100-turn session, a 50KB mesh dump at turn 5 is re-read on 95 later turns; the same dump at turn 90, on ten. Add a retry loop at 3 a.m. and the limit is gone by breakfast.
+
+FoldLens does two things about it:
+
+1. **X-Ray** reads the session transcript and shows what burned the quota.
+2. **Hooks** fold noisy output once, before Claude first sees it, keep the full text for recall, and speak up when a session goes in circles.
+
+## X-Ray
+
+```
+$ foldlens xray fixtures/overnight-3d-session.jsonl
+
+FoldLens X-Ray
+9h04m | 113 turns | 112 tool calls
+1 compactions | 0 subagents
+re-read from cache: 7.7M tokens
+written: 98k | output: 48k
+API-equivalent: $2.99 (reference only)
+
+WHERE IT WENT
+Claude output   ███████               36%
+Fixed overhead  ██████                31%
+Repeat reads    ███                   14%
+3D/JSON assets  ██                    12%
+File reads      █                      5%
+Bash output     █                     <1%
+
+TOP BURNERS (size, turns held)
+1. /workspace/public/models/hero.gltf
+   6% | 44.4KB | ~47 turns | impact 535k
+2. again: /workspace/src/scene/index.ts
+   5% | 45.1KB in 5× | ~40 turns | impact 457k
+3. again: curl -s localhost:#/api/jobs
+   5% | 41.5KB in 3× | ~38 turns | impact 407k
+4. cat public/models/hero.obj
+   4% | 28.3KB | ~48 turns | impact 347k
+5. /workspace/src/scene/index.ts
+   3% | 18.0KB in 2× | ~55 turns | impact 252k
+6. curl -s localhost:#/api/jobs
+   2% | 13.8KB | ~59 turns | impact 209k
+
+LOOPS
++0h21  6× same output, turns 6-35
+       npm test
+       repeat turns: 4% of all usage
++0h23  4× same output, turns 7-32
+       /workspace/config/scene.json
+       repeat turns: 2% of all usage
++1h56  14× same error, turns 38-51
+       node scripts/render.mjs --frame #
+       repeat turns: 12% of all usage
++2h38  6× same output, turns 53-87
+       /workspace/src/scene/index.ts
+       repeat turns: 4% of all usage
++2h41  4× same output, turns 54-85
+       curl -s localhost:#/api/jobs
+       repeat turns: 2% of all usage
++4h45  9× same output, turns 92-100
+       npm run build
+       repeat turns: 7% of all usage
+
+FIX FIRST
+1. Trim the fixed overhead: 31k tokens were
+   loaded before any work and re-read every
+   turn (31%). Disconnect unused MCP servers
+   and shorten CLAUDE.md.
+2. Stop re-reading unchanged files:
+   "/workspace/src/scene/index.ts" came back 6
+   times. Read line ranges instead.
+3. Break the retry loop: "node
+   scripts/render.mjs --frame #" failed the
+   same way 14 times (turns 38-51, about 12%
+   of all usage). Put a stop rule in the
+   prompt: after 2 identical failures, change
+   approach.
+```
+
+This is the bundled synthetic nine-hour 3D session. Run `foldlens xray` in a project for your own latest one, or add `--md` or `--json`.
+
+## Quick start
+
+### On your computer (plugin)
+
+```
+/plugin install foldlens --marketplace vn230804-a11y/foldlens
+```
+
+On older versions: `/plugin marketplace add vn230804-a11y/foldlens`, then `/plugin install foldlens@foldlens`. Afterwards just ask "where did my quota go?".
+
+### In cloud sessions (drop-in)
+
+Cloud sessions ignore plugins installed on your computer and only load what is committed to the repo. In the repo you work on:
+
+```bash
+npx --yes github:vn230804-a11y/foldlens init-cloud
+git add .claude .gitignore && git commit -m "Add FoldLens hooks" && git push
+```
+
+This adds one self-contained file and merges the hook entries into `.claude/settings.json`; your own settings and hooks stay. Add `--dry-run` to look first. From a phone, ask Claude in a cloud session on that repo to run these commands; sessions started after the merge pick the hooks up.
+
+In the morning, ask in the same session: *run `node .claude/hooks/foldlens/foldlens.mjs xray`*.
+
+## What the hooks do
+
+| Output | What Claude gets |
+|---|---|
+| Test runs (pytest, jest, vitest, mocha, rspec, go, cargo) | every failure, assertion, diff and the summary |
+| Builds, linters, Blender/WebGL render logs | errors, distinct warnings, your stack frames, last progress |
+| Server logs | errors with line numbers, message templates with counts |
+| `.obj`, `.stl`, `.ply`, `.svg`, `.gltf` | counts, bounds, names, anomalies, a short sample |
+| Large JSON | full schema, first 3 and last item, anomalies |
+| Giant diffs | file stats and the main hunks |
+| Anything else | head, error-like lines, tail |
+
+- **Cache-safe.** A result is folded once, on first sight. Earlier turns are never changed and the tool list is fixed.
+- **Nothing is lost.** The full text, with secrets redacted, stays on your disk and Claude can read or search it by id.
+- **Leaves the rest alone.** Outputs under 4KB, source code, explicit line ranges and anything that does not shrink by a third pass through untouched.
+- **Backs off.** If Claude keeps asking for the full text of a command, that command is no longer folded.
+- **Breaks loops gently.** The same error three times brings one short note, then silence for a while. Nothing is ever blocked.
+- **Survives compaction.** Your constraints, failed approaches, edited files and archive ids come back in a note under 2KB.
+- **Fails open.** On any error the original output goes through.
+
+## Benchmark
+
+`npm run bench`, offline and deterministic. "Alone" is what Claude Code already does by itself, which includes its own truncation, so these figures are lower than a comparison with raw size would give.
+
+**What reaches the context**
+
+| Scenario | Raw | Claude Code alone | With FoldLens | Change | Problem visible: alone / FoldLens |
+|---|---:|---:|---:|---:|---|
+| 600 tests, 1 failure (fl_exec) | 37.6KB | 9.8KB | 769B | -92% | yes / yes |
+| Blender render, 3,400 lines, 2 errors (hook) | 425.6KB | 2.2KB | 988B | -57% | **no** / yes |
+| OBJ mesh, `cat` (hook) | 28.3KB | 28.3KB | 639B | -98% | yes / yes |
+| glTF scene, Read (hook) | 44.4KB | 44.4KB | 996B | -98% | yes / yes |
+| 800-item JSON, MCP tool (hook) | 42.7KB | 42.7KB | 673B | -98% | yes / yes |
+| Control: 2KB output (hook) | 2.0KB | 2.0KB | 2.0KB | 0% | n/a (untouched) |
+
+**Burn over 60 later turns, in input-token equivalents**
+
+| Scenario | Size only: alone | FoldLens | Retries: alone | FoldLens | Total change |
+|---|---:|---:|---:|---:|---:|
+| 600 tests, 1 failure | 11k | 811 | 0 | 1.3k | -80% |
+| Blender render, 3,400 lines, 2 errors | 2.4k | 1.0k | 6.7k | 1.3k | -74% |
+| OBJ mesh, `cat` | 30k | 672 | 0 | 1.3k | -93% |
+| glTF scene, Read | 48k | 1.0k | 0 | 1.3k | -95% |
+| 800-item JSON, MCP tool | 46k | 710 | 0 | 1.3k | -96% |
+| Control: 2KB output | 2.2k | 2.2k | 0 | 0 | 0% |
+| **Total** | 139k | 6.4k | 6.7k | 6.7k | **-91%** |
+
+- The size columns are arithmetic on real folds. The retry columns are a **model**: one extra turn if the problem is not visible, and one after 20% of folds.
+- These are worst-case noisy outputs. A session that is mostly edits and conversation will save far less; run X-Ray to see your own mix.
+- **Loop breaker:** ten identical failing calls bring exactly one note, at the third.
+- Subscription limits are measured in 5-hour and weekly windows, and how they weigh cached tokens is not public. Compounded tokens and wasted turns are the best available proxy; dollar amounts in the tool are API reference prices.
+
+Folding takes a few milliseconds on typical output; the hook adds about 50ms per tool call, nearly all of it Node starting up.
+
+## Commands
+
+| | |
+|---|---|
+| `foldlens xray [path]` | quota report; `--json`, `--md`, `--sample` |
+| `foldlens init-cloud` | add the hooks to this repo; `--dry-run` |
+| `foldlens doctor` | check Node, search, latency, config |
+| `foldlens exec -- npm test` | run a command and fold its output, failures included |
+| `foldlens read ID`, `foldlens search TEXT` | recall archived output |
+| `foldlens purge` | delete this project's archive; `--older-than 7`, `--dry-run` |
+
+The plugin also has five small MCP tools: `fl_exec`, `fl_search`, `fl_read`, `fl_checkpoint`, `fl_xray`.
+
+Settings are optional: put a `foldlens.config.json` in the project root, for example `{"thresholdBytes": 8192, "contextAlertTokens": 150000}`. All keys are in [`src/core/config.ts`](src/core/config.ts).
+
+## Good to know
+
+- Claude Code does not let hooks replace the output of **failed** commands. Use `fl_exec` or `foldlens exec --` for noisy failing builds; FoldLens suggests it once.
+- Cloud sessions load repo hooks only when they work on a single repository, and the archive disappears with the session's machine.
+- Redaction covers common secret formats, not every possible one.
+
+Why things are the way they are: [docs/DECISIONS.md](docs/DECISIONS.md).
+
+## Development
+
+```bash
+npm ci && npm run build && npm test && npm run bench
+```
+
+Using the tool needs Node 20 or newer; developing it needs 22.18 or newer. MIT licensed.
