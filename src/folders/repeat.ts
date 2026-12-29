@@ -107,19 +107,59 @@ export function findBase(events: SessionEvent[], now: { signature: string; id: s
   return last ? { last } : {};
 }
 
-/** Asking for the full text after a repeat says that the pointer was not enough: show it next time, and stop after three. */
+/** Recent views with their entire dependency chain still inside the context boundary. */
+export function recentBases(events: SessionEvent[], now: { agent?: string | undefined; t: number }, window: number, visible: (e: ToolEvent) => boolean, allowDeltas: boolean): Base[] {
+  const recent: Base[] = [];
+  let later = now.t;
+  let back = 0;
+  for (let i = events.length - 1; i >= 0; i--) {
+    const e = events[i]!;
+    if (e.e === 'compact' || later - e.t > MAX_IDLE_MS) break;
+    later = e.t;
+    if (e.e !== 'tool' || e.ag !== now.agent) continue;
+    if (++back > window) break;
+    if (e.v || e.rv) recent.push({ event: e, back });
+  }
+  const byId = new Map(recent.filter((b) => b.event.rid).map((b) => [b.event.rid!, b]));
+  const valid = (b: Base, remaining: number): boolean => {
+    if (!visible(b.event)) return false;
+    if (b.event.v) return true;
+    const parent = b.event.parent && byId.get(b.event.parent);
+    return !!parent && parent.back > b.back && remaining > 0 && valid(parent, remaining - 1);
+  };
+  return recent.filter((b) => (b.event.v || allowDeltas) && valid(b, 7));
+}
+
+/** Asking for full text grants exactly one unshortened result, and three recalls stop shortening. */
 export function repeatsWelcome(events: GuardEvent[], key: string): boolean {
   let pending: string | undefined;
   let asked = 0;
+  let grace = false;
   for (const e of events.filter((x) => x.s === key).slice(-40)) {
-    if (e.e === 'fold') pending = e.id;
-    else if (e.id === pending) {
+    if (e.e === 'fold') { pending = e.id; grace = false; }
+    else if (e.e === 'pass') grace = false;
+    else if (e.e === 'expand' && e.id === pending) {
       asked++;
       pending = undefined;
+      grace = true;
       if (asked >= 3) return false;
     }
   }
-  return !(asked > 0 && pending === undefined);
+  return !grace;
+}
+
+/** Remove only insignificant indentation from a validated JSON payload; retain line order,
+ * lexical numbers, quoted strings, and every value. */
+export function compactJsonIndent(text: string): string {
+  const at = text.search(/[\[{]/);
+  if (at < 0 || at > 160) return text;
+  const body = text.slice(at);
+  try {
+    const value: unknown = JSON.parse(body);
+    if (value === null || typeof value !== 'object') return text;
+  } catch { return text; }
+  const compact = body.replace(/^[ \t]+/gm, '');
+  return text.slice(0, at) + compact;
 }
 
 type Edit = [oldAt: number, newAt: number, op: '=' | '-' | '+'];
@@ -207,6 +247,7 @@ export interface RepeatInput {
   now: View;
   base: Base;
   recall: string;
+  compact?: boolean;
 }
 
 const place = (b: Base, what: string): string => `the ${what} of \`${truncate(b.event.s, 90).replaceAll('`', "'")}\` above, ${b.back} tool call${b.back === 1 ? '' : 's'} back`;
@@ -216,7 +257,9 @@ const status = (lines: string[]): string[] => (/^\[exit \d+\]$/.test(lines[0]!) 
 export function samePointer(r: RepeatInput): string | null {
   const { size } = r.now;
   const lines = r.now.text.split('\n');
-  const text = [`${FOLD_MARK}${r.now.id}] repeat: identical to ${place(r.base, r.base.event.v ? 'output' : 'result')} (${fmtBytes(size)}). Full text: ${r.recall}`, ...status(lines), ...stillThere(lines, true)].join('\n');
+  const text = r.compact
+    ? [`${FOLD_MARK}${r.now.id}] repeat: identical to ${r.base.event.v ? 'output' : 'result'} ${r.base.back} calls back. Read: ${r.recall}`, ...status(lines), ...stillThere(lines, false)].join('\n')
+    : [`${FOLD_MARK}${r.now.id}] repeat: identical to ${place(r.base, r.base.event.v ? 'output' : 'result')} (${fmtBytes(size)}). Full text: ${r.recall}`, ...status(lines), ...stillThere(lines, true)].join('\n');
   return size - byteLen(text) >= MIN_SAVED_BYTES ? text : null;
 }
 
@@ -235,8 +278,18 @@ export function listChanges(r: RepeatInput, before: string, after: string, folds
   const times: string[] = [];
   let changed = 0;
   let inHunk = false;
+  let oldCount = 0;
+  let oldStart = 0;
+  let newStart = 0;
+  let additions: string[] = [];
+  const flush = (): void => {
+    if (!inHunk || !r.compact) return;
+    hunks.push(`@@ old ${oldStart + 1}, remove ${oldCount}; new ${newStart + 1}`, ...additions);
+    oldCount = 0; additions = [];
+  };
   for (const [i, j, op] of edits) {
     if (op === '=') {
+      flush();
       inHunk = false;
       if (a[i]!.trimEnd() === b[j]!.trimEnd()) same.push(b[j]!);
       else times.push(`+ ${b[j]!.trimEnd()}`);
@@ -244,15 +297,25 @@ export function listChanges(r: RepeatInput, before: string, after: string, folds
     }
     const line = op === '-' ? a[i]! : b[j]!;
     if (line.length > MAX_CHANGED_LINE) return null;
-    if (!inHunk) hunks.push(`@@ line ${j + 1}${enclosing(op === '-' ? a : b, op === '-' ? i : j)}`);
+    if (!inHunk) {
+      oldStart = i;
+      newStart = j;
+      if (!r.compact) hunks.push(`@@ line ${j + 1}${enclosing(op === '-' ? a : b, op === '-' ? i : j)}`);
+    }
     inHunk = true;
     changed++;
-    hunks.push(`${op} ${line.trimEnd()}`);
+    if (r.compact) {
+      if (op === '-') oldCount++;
+      else additions.push(`+ ${line.trimEnd()}`);
+    } else hunks.push(`${op} ${line.trimEnd()}`);
   }
+  flush();
   if (times.some((l) => l.length > MAX_CHANGED_LINE)) return null;
-  const shape = r.base.event.id ? `output (folded, ${r.base.event.id})` : 'output';
+  const shape = r.base.event.rv ? 'result' : r.base.event.id ? `output (folded, ${r.base.event.id})` : 'output';
   const text = [
-    `${FOLD_MARK}${r.now.id}] repeat: ${changed === 0 ? 'only times differ from' : `${changed} changed lines (- old, + new) against`} ${place(r.base, `last ${shape}`)}; the other ${same.length} lines are the same.${foldsOnly ? ' The folds are compared; more may differ in the full texts.' : ''} Full text: ${r.recall}`,
+    r.compact
+      ? `${FOLD_MARK}${r.now.id}] repeat: ${changed === 0 ? 'only times differ' : `${changed} changed lines`}, base ${shape} ${r.base.back} calls back; ${same.length} unchanged.${foldsOnly ? ' Folded views only.' : ''} Read: ${r.recall}`
+      : `${FOLD_MARK}${r.now.id}] repeat: ${changed === 0 ? 'only times differ from' : `${changed} changed lines (- old, + new) against`} ${place(r.base, `last ${shape}`)}; the other ${same.length} lines are the same.${foldsOnly ? ' The folds are compared; more may differ in the full texts.' : ''} Full text: ${r.recall}`,
     ...status(b),
     ...hunks,
     ...(times.length ? [`@@ only times differ${times.length > TIMES_SHOWN ? `, last ${TIMES_SHOWN} of ${times.length} lines` : ''}`, ...times.slice(-TIMES_SHOWN)] : []),

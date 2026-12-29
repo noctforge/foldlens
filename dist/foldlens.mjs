@@ -2042,6 +2042,7 @@ function loadConfig(projectDir) {
 
 // src/hooks/handlers.ts
 import { join as join7 } from "node:path";
+import { randomUUID } from "node:crypto";
 
 // src/checkpoint/index.ts
 import { closeSync as closeSync3, fstatSync as fstatSync3, openSync as openSync3, readSync as readSync3 } from "node:fs";
@@ -2522,38 +2523,57 @@ ${" ".repeat(Math.min(level, 40))}`;
   return out + t.slice(from);
 }
 var withoutHeaders = (text) => text.split("\n").filter((l) => !l.startsWith(FOLD_MARK)).join("\n");
-function findBase(events, now, window) {
-  let back = 0;
+function recentBases(events, now, window, visible, allowDeltas) {
+  const recent = [];
   let later = now.t;
-  let same;
-  let last;
+  let back = 0;
   for (let i = events.length - 1; i >= 0; i--) {
     const e = events[i];
     if (e.e === "compact" || later - e.t > MAX_IDLE_MS) break;
     later = e.t;
     if (e.e !== "tool" || e.ag !== now.agent) continue;
     if (++back > window) break;
-    if (e.src === void 0) continue;
-    if (e.src === now.id && e.v) return { same: { event: e, back } };
-    if (e.src === now.id) same ??= { event: e, back };
-    if (!e.v) continue;
-    if (same && e.s === same.event.s) return { same };
-    if (e.s === now.signature) last ??= { event: e, back };
+    if (e.v || e.rv) recent.push({ event: e, back });
   }
-  return last ? { last } : {};
+  const byId = new Map(recent.filter((b) => b.event.rid).map((b) => [b.event.rid, b]));
+  const valid = (b, remaining) => {
+    if (!visible(b.event)) return false;
+    if (b.event.v) return true;
+    const parent = b.event.parent && byId.get(b.event.parent);
+    return !!parent && parent.back > b.back && remaining > 0 && valid(parent, remaining - 1);
+  };
+  return recent.filter((b) => (b.event.v || allowDeltas) && valid(b, 7));
 }
 function repeatsWelcome(events, key) {
   let pending;
   let asked = 0;
+  let grace = false;
   for (const e of events.filter((x) => x.s === key).slice(-40)) {
-    if (e.e === "fold") pending = e.id;
-    else if (e.id === pending) {
+    if (e.e === "fold") {
+      pending = e.id;
+      grace = false;
+    } else if (e.e === "pass") grace = false;
+    else if (e.e === "expand" && e.id === pending) {
       asked++;
       pending = void 0;
+      grace = true;
       if (asked >= 3) return false;
     }
   }
-  return !(asked > 0 && pending === void 0);
+  return !grace;
+}
+function compactJsonIndent(text) {
+  const at = text.search(/[\[{]/);
+  if (at < 0 || at > 160) return text;
+  const body = text.slice(at);
+  try {
+    const value = JSON.parse(body);
+    if (value === null || typeof value !== "object") return text;
+  } catch {
+    return text;
+  }
+  const compact = body.replace(/^[ \t]+/gm, "");
+  return text.slice(0, at) + compact;
 }
 function diffLines(a, b, max = MAX_EDITS) {
   let head = 0;
@@ -2627,7 +2647,7 @@ var status = (lines) => /^\[exit \d+\]$/.test(lines[0]) ? [lines[0]] : [];
 function samePointer(r) {
   const { size } = r.now;
   const lines = r.now.text.split("\n");
-  const text = [`${FOLD_MARK}${r.now.id}] repeat: identical to ${place(r.base, r.base.event.v ? "output" : "result")} (${fmtBytes(size)}). Full text: ${r.recall}`, ...status(lines), ...stillThere(lines, true)].join("\n");
+  const text = r.compact ? [`${FOLD_MARK}${r.now.id}] repeat: identical to ${r.base.event.v ? "output" : "result"} ${r.base.back} calls back. Read: ${r.recall}`, ...status(lines), ...stillThere(lines, false)].join("\n") : [`${FOLD_MARK}${r.now.id}] repeat: identical to ${place(r.base, r.base.event.v ? "output" : "result")} (${fmtBytes(size)}). Full text: ${r.recall}`, ...status(lines), ...stillThere(lines, true)].join("\n");
   return size - byteLen(text) >= MIN_SAVED_BYTES ? text : null;
 }
 function listChanges(r, before, after, foldsOnly = false) {
@@ -2641,8 +2661,19 @@ function listChanges(r, before, after, foldsOnly = false) {
   const times = [];
   let changed = 0;
   let inHunk = false;
+  let oldCount = 0;
+  let oldStart = 0;
+  let newStart = 0;
+  let additions = [];
+  const flush = () => {
+    if (!inHunk || !r.compact) return;
+    hunks.push(`@@ old ${oldStart + 1}, remove ${oldCount}; new ${newStart + 1}`, ...additions);
+    oldCount = 0;
+    additions = [];
+  };
   for (const [i, j, op] of edits) {
     if (op === "=") {
+      flush();
       inHunk = false;
       if (a[i].trimEnd() === b[j].trimEnd()) same.push(b[j]);
       else times.push(`+ ${b[j].trimEnd()}`);
@@ -2650,15 +2681,23 @@ function listChanges(r, before, after, foldsOnly = false) {
     }
     const line2 = op === "-" ? a[i] : b[j];
     if (line2.length > MAX_CHANGED_LINE) return null;
-    if (!inHunk) hunks.push(`@@ line ${j + 1}${enclosing(op === "-" ? a : b, op === "-" ? i : j)}`);
+    if (!inHunk) {
+      oldStart = i;
+      newStart = j;
+      if (!r.compact) hunks.push(`@@ line ${j + 1}${enclosing(op === "-" ? a : b, op === "-" ? i : j)}`);
+    }
     inHunk = true;
     changed++;
-    hunks.push(`${op} ${line2.trimEnd()}`);
+    if (r.compact) {
+      if (op === "-") oldCount++;
+      else additions.push(`+ ${line2.trimEnd()}`);
+    } else hunks.push(`${op} ${line2.trimEnd()}`);
   }
+  flush();
   if (times.some((l) => l.length > MAX_CHANGED_LINE)) return null;
-  const shape = r.base.event.id ? `output (folded, ${r.base.event.id})` : "output";
+  const shape = r.base.event.rv ? "result" : r.base.event.id ? `output (folded, ${r.base.event.id})` : "output";
   const text = [
-    `${FOLD_MARK}${r.now.id}] repeat: ${changed === 0 ? "only times differ from" : `${changed} changed lines (- old, + new) against`} ${place(r.base, `last ${shape}`)}; the other ${same.length} lines are the same.${foldsOnly ? " The folds are compared; more may differ in the full texts." : ""} Full text: ${r.recall}`,
+    r.compact ? `${FOLD_MARK}${r.now.id}] repeat: ${changed === 0 ? "only times differ" : `${changed} changed lines`}, base ${shape} ${r.base.back} calls back; ${same.length} unchanged.${foldsOnly ? " Folded views only." : ""} Read: ${r.recall}` : `${FOLD_MARK}${r.now.id}] repeat: ${changed === 0 ? "only times differ from" : `${changed} changed lines (- old, + new) against`} ${place(r.base, `last ${shape}`)}; the other ${same.length} lines are the same.${foldsOnly ? " The folds are compared; more may differ in the full texts." : ""} Full text: ${r.recall}`,
     ...status(b),
     ...hunks,
     ...times.length ? [`@@ only times differ${times.length > TIMES_SHOWN ? `, last ${TIMES_SHOWN} of ${times.length} lines` : ""}`, ...times.slice(-TIMES_SHOWN)] : [],
@@ -3022,7 +3061,7 @@ var OWN_COMMAND = /foldlens(?:\.mjs)?["']?\s+(read|search|exec|batch|ledger|hand
 var BATCH_COMMAND = /^(?:node(?:\.exe)? )?(?:"[^"]*foldlens(?:\.mjs)?"|'[^']*foldlens(?:\.mjs)?'|[^\s"'|;&]*foldlens(?:\.mjs)?) batch\b/;
 var MCP_ERROR = /^Error\b[^\n]{0,80}:/;
 var VIEW_COMMAND = /^(?:cat|bat|head|tail|sed -n|less|nl|Get-Content|gc|type)\s/i;
-var UNWRAP_MIN_SAVED = 200;
+var UNWRAP_MIN_SAVED = 32;
 var DATA_GENERIC_MIN = 16384;
 var DATA_LINE = /^\s*(?:"[^"]*": ?.*|[[\]{}]+,?|-?[\d.e+-]+,?|"[^"]*",?)$/;
 var looksLikeData = (text) => {
@@ -3075,36 +3114,65 @@ function viewOf(call, command, own, folded, store) {
   if (inner && store.getArchive(inner) !== null) return { text: withoutHeaders(text), id: inner, folded: true, size: call.nativeBytes };
   return { text, id: archiveId(call.text), folded: false, size: call.nativeBytes };
 }
-function inContext(event, input) {
-  if (!event.u || !input.transcriptPath || input.agentId) return true;
-  return onCurrentBranch(parseJsonl(readTail(input.transcriptPath, 4 << 20)), event.u);
-}
 function repeat(input, call, signature, command, own, folded, history, cfg, store, recall) {
   if (cfg.repeatWindow === 0) return {};
   const now = viewOf(call, command, own, folded, store);
   if (!now || !now.folded && now.size < cfg.repeatMinBytes) return {};
   const agent = input.agentId ? shortHash(input.agentId) : void 0;
-  const { same, last } = findBase(history, { signature, id: now.id, agent, t: Date.now() }, cfg.repeatWindow);
-  const base = same ?? last;
   const key = `repeat ${signature}`;
-  if (base && repeatsWelcome(store.guardEvents(), key) && inContext(base.event, input)) {
-    const r = { now, base, recall: recall(now.id) };
-    let text = same ? samePointer(r) : null;
-    if (!same && !/\bgit (?:diff|show|log|stash)\b/.test(command ?? "") && !/^diff --git /m.test(now.text)) {
-      if (now.folded) {
-        const full = [base.event.src, now.id].map((id) => store.getArchive(id));
-        if (full.every((x) => x !== null && x.length <= MAX_DIFF_BYTES)) text = listChanges(r, comparable(full[0]), comparable(full[1]));
+  const guards = store.guardEvents();
+  const welcome = repeatsWelcome(guards, key);
+  const allowDeltas = call.kind === "mcp" || looksLikeData(now.text);
+  const transcript = input.transcriptPath && !input.agentId ? parseJsonl(readTail(input.transcriptPath, 4 << 20)) : [];
+  const visibility = /* @__PURE__ */ new Map();
+  const visible = (e) => {
+    if (!e.u || !input.transcriptPath || input.agentId) return true;
+    if (!visibility.has(e.u)) visibility.set(e.u, onCurrentBranch(transcript, e.u));
+    return visibility.get(e.u);
+  };
+  const all = recentBases(history, { agent, t: Date.now() }, cfg.repeatWindow, visible, true);
+  let selected;
+  const compact = !now.folded && (call.kind === "mcp" && (call.unwrapped || now.size > 2700) && (call.text?.includes("\n") ?? false) || looksLikeData(now.text) && now.size > 4e3);
+  const hint = recall(now.id).replace(/ --lines 1-120 \(or --grep TEXT\)$/, "").replace(/ lines=1-120 \(or fl_search\)$/, "");
+  if (welcome) {
+    for (const base of all) {
+      if (base.event.src !== now.id || !base.event.rid) continue;
+      const text = samePointer({ now, base, recall: hint, compact });
+      if (text !== null) {
+        selected = { text, base };
+        break;
       }
-      const before = text === null ? store.getView(base.event.v) : null;
-      if (before !== null) text = listChanges(r, before, now.text, now.folded);
     }
-    if (text !== null) {
+    if (!selected && !/\bgit (?:diff|show|log|stash)\b/.test(command ?? "") && !/^diff --git /m.test(now.text)) {
+      const bases = all.filter((b) => b.event.v || allowDeltas || b.event.n.startsWith("mcp__"));
+      const seen = /* @__PURE__ */ new Set();
+      for (const base of bases) {
+        const v = base.event.v ?? base.event.rv;
+        if (!v || !base.event.rid || seen.has(v)) continue;
+        seen.add(v);
+        if (seen.size > 12) break;
+        const r = { now, base, recall: hint, compact };
+        let candidate = null;
+        if (now.folded && base.event.id && base.event.v) {
+          const full = [base.event.src, now.id].map((id) => store.getArchive(id));
+          if (full.every((x) => x !== null && x.length <= MAX_DIFF_BYTES)) candidate = listChanges(r, comparable(full[0]), comparable(full[1]));
+        }
+        const before = candidate === null ? store.getView(v) : null;
+        if (before !== null) candidate = listChanges(r, before, now.text, now.folded);
+        if (candidate !== null && (!selected || byteLen(candidate) < byteLen(selected.text))) selected = { text: candidate, base };
+      }
+    }
+    if (selected) {
       if (!now.folded) store.putArchive(call.text, { folder: "repeat", s: signature });
+      const reliable = !now.folded && (!selected.base.event.id || selected.base.event.fd === "repeat") && !/only times differ/.test(selected.text);
+      const reconstructed = reliable ? store.putView(now.text) : void 0;
       store.appendGuard({ e: "fold", t: Date.now(), id: now.id, s: key });
-      return { src: now.id, shown: { id: now.id, text } };
+      return { src: now.id, ...reconstructed ? { reconstructed, parent: selected.base.event.rid } : {}, rid: randomUUID(), shown: { id: now.id, text: selected.text } };
     }
+  } else if (guards.filter((e) => e.s === key).at(-1)?.e === "expand") {
+    store.appendGuard({ e: "pass", t: Date.now(), id: now.id, s: key });
   }
-  return { src: now.id, view: store.putView(now.text) };
+  return { src: now.id, view: store.putView(now.text), rid: randomUUID() };
 }
 function onToolResult(input, call, cfg, store, projectDir) {
   const command = call.command === void 0 ? void 0 : redact(call.command);
@@ -3135,6 +3203,17 @@ function onToolResult(input, call, cfg, store, projectDir) {
       store.logError("unwrap", error);
     }
   }
+  if (!shown && call.kind === "mcp" && call.unwrapped && call.replaceable && !call.persisted && call.text !== null && redact(call.text) === call.text) {
+    const compact = compactJsonIndent(call.text);
+    if (byteLen(call.text) - byteLen(compact) >= 512) {
+      try {
+        store.putArchive(call.text, { folder: "unwrapped", s: signature });
+        plain = compact;
+      } catch (error) {
+        store.logError("compact-json", error);
+      }
+    }
+  }
   const text = call.text ?? "";
   const isView = command !== void 0 && (VIEW_COMMAND.test(signature) || own !== void 0 && own !== "exec");
   const failed = call.failed || batch?.failed === true || (call.kind === "bash" || call.kind === "own") && !isView && looksFailed(text) || call.kind === "mcp" && MCP_ERROR.test(text);
@@ -3158,6 +3237,9 @@ function onToolResult(input, call, cfg, store, projectDir) {
     ...shown ? { id: shown.id, fd: shown.folder } : {},
     ...input.agentId ? { ag: shortHash(input.agentId) } : {},
     ...again.view ? { v: again.view } : {},
+    ...again.rid ? { rid: again.rid } : {},
+    ...again.parent ? { parent: again.parent } : {},
+    ...again.reconstructed ? { rv: again.reconstructed } : {},
     ...again.src ? { src: again.src, ...input.toolUseId ? { u: input.toolUseId.slice(0, 64) } : {} } : {},
     ...again.shown ? { rp: 1 } : {},
     ...ec ? { ec } : {},

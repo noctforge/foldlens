@@ -245,7 +245,9 @@ Your replies, Claude's own output and the fixed system prompt cost the same as b
 | FoldLens 0.2.1, Bash | 47.6 kB | -54% | 20% | 31 |
 | **FoldLens 0.3.0, either shell** | **50.5 kB** | **-51%** | **100%** | 31 |
 
-- In Bash 0.3.0 sends slightly more than 0.2.1, on purpose: 0.2.1 saved by cutting dumps that Claude had asked for.
+**Further optimization (same fixture)** (`npm run compare -- --shell PowerShell` and `--shell Bash`, same unchanged recorded fixture): 102,926 B without FoldLens, 50,801 B at the original v0.3.0 head, and **19,452 B in the optimized tree (81.1% saving)**, with 100% of new or changed lines readable by the existing benchmark. A live check with Claude Code 2.1.358 and Bash, using `npm run compare -- --ref 2655cc5 --live --shell Bash`, measured **50,485 B → 19,136 B** (81.4% below Claude Code alone), at 100% on the same readability metric. This is a measurement of tool-output bytes, not model tokens or subscription savings. The optimized hook can choose a closer visible base, use bounded dependency-checked deltas, send only inserted/replacement lines in compact patches, and strip insignificant JSON indentation without removing any values. Windows-native and free-running agent behavior have not been measured by this replay.
+
+- The original live 0.3.0 Bash measurement sent slightly more than 0.2.1 because 0.2.1 cut dumps that Claude had asked for.
 - This session repeats itself a lot. One without repeats gains nothing from this part: on a real coding session of 109 calls, 0.2.1 and 0.3.0 both saved 5%.
 - The number of calls is fixed by the script, so the test says nothing about how many calls Claude would save.
 - It was run on Linux, with PowerShell 7.5.4. Claude Code Desktop on Windows has not been measured.

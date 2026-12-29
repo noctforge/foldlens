@@ -46,14 +46,14 @@ Consequences:
 
 A long Blender session asks the same questions again and again: build, inspect, change one value, inspect. Each answer is sent in full and then carried by every later turn.
 
-- **Compared with what is still in context.** The same bytes as any of the last 60 results become a pointer. Otherwise the last full output of the same command or tool is compared line by line, and only changed lines are sent. Changes are never listed against a list of changes.
+- **Compared with what is still in context.** The same bytes as any of the last 60 results become a pointer. Otherwise up to 12 distinct recent views are considered and the shortest worthwhile patch is chosen, including reports of the same scene from different tools. For MCP and structured data, a reconstructed delta view may be reused only if its complete dependency chain is still visible (bounded depth of seven). A compact patch names old coordinates and removal counts and lists full replacement lines; unchanged lines are referenced, not discarded.
 - **What ends "still in context":** a compaction, a pause of 50 minutes (Claude Code may clear old results when the cache has expired), another agent, and a rewind. A rewind leaves no event, so the transcript is followed back from its last line. Checked with a real `--resume-session-at`.
 - **Changed lines are whole or not sent as changes at all.** Over 200 edits, a changed line over 1000 characters, or more than half of the original size: the result goes through as usual.
 - **Times are not changes.** Lines that differ only in a clock time or duration are counted and the last three shown. Error-like lines that did not change are named, so a short answer does not read like a clean one.
 - **Folded outputs are compared in full**, from the archive, not fold against fold.
 - **Excluded:** source code, explicit ranges, failed calls (they cannot be replaced), changes within diffs, and text with a secret in it, because a changed secret would be masked on both sides.
 - **Backs off.** After a recall the next repeat is sent in full; after three recalls the command is no longer shortened.
-- **One long line of JSON is split at its commas first**, by a scanner and not by `JSON.parse`, which would rewrite long numbers.
+- **One long line of JSON is split at its commas first**, by a scanner and not by `JSON.parse`, which would rewrite long numbers. In validated pretty-printed JSON from an MCP wrapper, insignificant line indentation may be removed; all strings, number spellings, values, and line order remain intact, and the original is archived before replacement.
 - **`{"result": "…"}` is unwrapped** even where nothing else applies: the same text without the escapes.
 - **Below 16KB, no head-and-tail fold for MCP text and for JSON dumps from the shell.** v0.2.1 cut a 7KB answer of blender-mcp to 385 bytes that said nothing. Such an answer is what Claude asked for. Cost: the first one stays in context.
 - Cost: about 5ms per hook call, and a copy of comparable results in `views/`, removed after two days.

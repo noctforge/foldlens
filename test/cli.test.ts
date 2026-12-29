@@ -95,7 +95,7 @@ test('drop-in: a recall hint works from a subfolder and from a worktree, where n
     const cwd = join(s.repo, sub);
     mkdirSync(cwd, { recursive: true });
     const hook = spawnSync(process.execPath, [dropIn, 'hook'], { cwd, env: s.env, input: bashEvent(cwd, objMesh()), encoding: 'utf8' });
-    const hint = /Full text: node '?([^\s']+)'? read (fl_[a-f0-9]{12}) /.exec(JSON.parse(hook.stdout).hookSpecificOutput.updatedToolOutput.stdout)!;
+    const hint = /Full text: node '?([^\s']+)'? read (fl_[a-f0-9]{12})(?:\s|$)/.exec(JSON.parse(hook.stdout).hookSpecificOutput.updatedToolOutput.stdout)!;
     const r = spawnSync(process.execPath, [hint[1]!, 'read', hint[2]!, '--lines', '1-3'], { cwd, env, encoding: 'utf8' });
     assert.equal(r.status, 0, r.stderr);
     assert.ok(r.stdout.includes(objMesh().split('\n')[1]!), sub);

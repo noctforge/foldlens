@@ -1,4 +1,5 @@
 import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { parseBatchHeader } from '../batch/index.ts';
 import { checkpointFor, errorClass } from '../checkpoint/index.ts';
 import { loadConfig, type Config } from '../core/config.ts';
@@ -7,7 +8,7 @@ import { redact } from '../core/redact.ts';
 import { byteLen, cleanTerminal, commandSignature, errorHash, isSourceFile, looksFailed, sanitizeInline, shortHash, showsSource } from '../core/text.ts';
 import { contextTokens, onCurrentBranch, type TranscriptLine } from '../core/transcript.ts';
 import { foldAndArchive, FOLDERS, type FoldResult } from '../folders/index.ts';
-import { findBase, listChanges, MAX_DIFF_BYTES, MAX_VIEW_BYTES, repeatsWelcome, samePointer, splitJson, withoutHeaders, type View } from '../folders/repeat.ts';
+import { compactJsonIndent, listChanges, MAX_DIFF_BYTES, MAX_VIEW_BYTES, recentBases, repeatsWelcome, samePointer, splitJson, withoutHeaders, type View } from '../folders/repeat.ts';
 import type { FolderName } from '../folders/types.ts';
 import { handoff, hasState } from '../handoff/index.ts';
 import { markFixed, recordFailure } from '../ledger/index.ts';
@@ -23,7 +24,7 @@ const BATCH_COMMAND = /^(?:node(?:\.exe)? )?(?:"[^"]*foldlens(?:\.mjs)?"|'[^']*f
 const MCP_ERROR = /^Error\b[^\n]{0,80}:/;
 const VIEW_COMMAND = /^(?:cat|bat|head|tail|sed -n|less|nl|Get-Content|gc|type)\s/i;
 
-const UNWRAP_MIN_SAVED = 200;
+const UNWRAP_MIN_SAVED = 32;
 const DATA_GENERIC_MIN = 16_384;
 const DATA_LINE = /^\s*(?:"[^"]*": ?.*|[[\]{}]+,?|-?[\d.e+-]+,?|"[^"]*",?)$/;
 /** Mostly the lines of an indented JSON document, whatever is printed around it. */
@@ -79,6 +80,9 @@ interface Repeat {
   view?: string;
   /** The shortened text, if an earlier result is close enough. */
   shown?: { id: string; text: string };
+  reconstructed?: string;
+  rid?: string;
+  parent?: string;
 }
 
 const comparable = (text: string): string => splitJson(cleanTerminal(text));
@@ -102,39 +106,66 @@ function viewOf(call: ToolCall, command: string | undefined, own: string | undef
   return { text, id: archiveId(call.text), folded: false, size: call.nativeBytes };
 }
 
-/** False only if the conversation was rewound to before that result. */
-function inContext(event: ToolEvent, input: HookInput): boolean {
-  if (!event.u || !input.transcriptPath || input.agentId) return true;
-  return onCurrentBranch(parseJsonl<TranscriptLine>(readTail(input.transcriptPath, 4 << 20)), event.u);
-}
-
 function repeat(input: HookInput, call: ToolCall, signature: string, command: string | undefined, own: string | undefined, folded: FoldResult | null, history: SessionEvent[], cfg: Config, store: Store, recall: (id: string) => string): Repeat {
   if (cfg.repeatWindow === 0) return {};
   const now = viewOf(call, command, own, folded, store);
   if (!now || (!now.folded && now.size < cfg.repeatMinBytes)) return {};
   const agent = input.agentId ? shortHash(input.agentId) : undefined;
-  const { same, last } = findBase(history, { signature, id: now.id, agent, t: Date.now() }, cfg.repeatWindow);
-  const base = same ?? last;
   const key = `repeat ${signature}`;
-  if (base && repeatsWelcome(store.guardEvents(), key) && inContext(base.event, input)) {
-    const r = { now, base, recall: recall(now.id) };
-    let text = same ? samePointer(r) : null;
-    // The changes in a list of changes cannot be read.
-    if (!same && !/\bgit (?:diff|show|log|stash)\b/.test(command ?? '') && !/^diff --git /m.test(now.text)) {
-      if (now.folded) {
-        const full = [base.event.src!, now.id].map((id) => store.getArchive(id));
-        if (full.every((x) => x !== null && x.length <= MAX_DIFF_BYTES)) text = listChanges(r, comparable(full[0]!), comparable(full[1]!));
+  const guards = store.guardEvents();
+  const welcome = repeatsWelcome(guards, key);
+  // Chained deltas are useful for multi-purpose MCP tools and structured shell data.
+  const allowDeltas = call.kind === 'mcp' || looksLikeData(now.text);
+  const transcript = input.transcriptPath && !input.agentId ? parseJsonl<TranscriptLine>(readTail(input.transcriptPath, 4 << 20)) : [];
+  const visibility = new Map<string, boolean>();
+  const visible = (e: ToolEvent): boolean => {
+    if (!e.u || !input.transcriptPath || input.agentId) return true;
+    if (!visibility.has(e.u)) visibility.set(e.u, onCurrentBranch(transcript, e.u));
+    return visibility.get(e.u)!;
+  };
+  const all = recentBases(history, { agent, t: Date.now() }, cfg.repeatWindow, visible, true);
+  let selected: { text: string; base: (typeof all)[number] } | undefined;
+  const compact = !now.folded && (call.kind === 'mcp' && (call.unwrapped || now.size > 2700) && (call.text?.includes('\n') ?? false) || looksLikeData(now.text) && now.size > 4000);
+  const hint = recall(now.id).replace(/ --lines 1-120 \(or --grep TEXT\)$/, '').replace(/ lines=1-120 \(or fl_search\)$/, '');
+  if (welcome) {
+    // A pointer to a previous delta is safe only if its dependency chain is still visible.
+    for (const base of all) {
+      if (base.event.src !== now.id || !base.event.rid) continue;
+      const text = samePointer({ now, base, recall: hint, compact });
+      if (text !== null) { selected = { text, base }; break; }
+    }
+    if (!selected && !/\bgit (?:diff|show|log|stash)\b/.test(command ?? '') && !/^diff --git /m.test(now.text)) {
+      const bases = all.filter((b) => b.event.v || allowDeltas || b.event.n.startsWith('mcp__'));
+      const seen = new Set<string>();
+      for (const base of bases) {
+        const v = base.event.v ?? base.event.rv;
+        if (!v || !base.event.rid || seen.has(v)) continue;
+        seen.add(v);
+        if (seen.size > 12) break;
+        const r = { now, base, recall: hint, compact };
+        let candidate: string | null = null;
+        if (now.folded && base.event.id && base.event.v) {
+          const full = [base.event.src!, now.id].map((id) => store.getArchive(id));
+          if (full.every((x) => x !== null && x.length <= MAX_DIFF_BYTES)) candidate = listChanges(r, comparable(full[0]!), comparable(full[1]!));
+        }
+        const before = candidate === null ? store.getView(v) : null;
+        if (before !== null) candidate = listChanges(r, before, now.text, now.folded);
+        if (candidate !== null && (!selected || byteLen(candidate) < byteLen(selected.text))) selected = { text: candidate, base };
       }
-      const before = text === null ? store.getView(base.event.v!) : null;
-      if (before !== null) text = listChanges(r, before, now.text, now.folded);
     }
-    if (text !== null) {
+    if (selected) {
       if (!now.folded) store.putArchive(call.text!, { folder: 'repeat', s: signature });
+      const reliable = !now.folded && (!selected.base.event.id || selected.base.event.fd === 'repeat') && !/only times differ/.test(selected.text);
+      const reconstructed = reliable ? store.putView(now.text) : undefined;
       store.appendGuard({ e: 'fold', t: Date.now(), id: now.id, s: key });
-      return { src: now.id, shown: { id: now.id, text } };
+      // Track the actual base so a future pointer cannot outlive its dependency.
+      return { src: now.id, ...(reconstructed ? { reconstructed, parent: selected.base.event.rid! } : {}), rid: randomUUID(), shown: { id: now.id, text: selected.text } };
     }
+  } else if (guards.filter((e) => e.s === key).at(-1)?.e === 'expand') {
+    // Consumes the one-call grace flag; the three-recall stop remains in effect.
+    store.appendGuard({ e: 'pass', t: Date.now(), id: now.id, s: key });
   }
-  return { src: now.id, view: store.putView(now.text) };
+  return { src: now.id, view: store.putView(now.text), rid: randomUUID() };
 }
 
 function onToolResult(input: HookInput, call: ToolCall, cfg: Config, store: Store, projectDir: string): string {
@@ -173,6 +204,17 @@ function onToolResult(input: HookInput, call: ToolCall, cfg: Config, store: Stor
     }
   }
 
+  if (!shown && call.kind === 'mcp' && call.unwrapped && call.replaceable && !call.persisted && call.text !== null && redact(call.text) === call.text) {
+    const compact = compactJsonIndent(call.text);
+    if (byteLen(call.text) - byteLen(compact) >= 512) {
+      try {
+        store.putArchive(call.text, { folder: 'unwrapped', s: signature });
+        plain = compact;
+      } catch (error) {
+        store.logError('compact-json', error);
+      }
+    }
+  }
   const text = call.text ?? '';
   // Reports about failures (ledger, xray, …) are not failures.
   const isView = command !== undefined && (VIEW_COMMAND.test(signature) || (own !== undefined && own !== 'exec'));
@@ -197,6 +239,9 @@ function onToolResult(input: HookInput, call: ToolCall, cfg: Config, store: Stor
     ...(shown ? { id: shown.id, fd: shown.folder } : {}),
     ...(input.agentId ? { ag: shortHash(input.agentId) } : {}),
     ...(again.view ? { v: again.view } : {}),
+    ...(again.rid ? { rid: again.rid } : {}),
+    ...(again.parent ? { parent: again.parent } : {}),
+    ...(again.reconstructed ? { rv: again.reconstructed } : {}),
     ...(again.src ? { src: again.src, ...(input.toolUseId ? { u: input.toolUseId.slice(0, 64) } : {}) } : {}),
     ...(again.shown ? { rp: 1 as const } : {}),
     ...(ec ? { ec } : {}),

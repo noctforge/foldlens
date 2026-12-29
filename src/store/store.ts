@@ -45,6 +45,12 @@ export interface ToolEvent {
   u?: string;
   /** Shown as a repeat: only the changes, or a pointer. */
   rp?: 1;
+  /** Unique journal identity and dependency of a reconstructible delta. */
+  rid?: string;
+  parent?: string;
+  /** Full comparison view reconstructed from this delta, not directly shown. */
+  rv?: string;
+
 }
 export type SessionEvent =
   | ToolEvent
@@ -52,7 +58,7 @@ export type SessionEvent =
   | { e: 'compact'; t: number }
   | { e: 'summary'; t: number; tools: number; folds: number; saved: number; failures: number; alerts: number };
 
-export type GuardEvent = { e: 'fold' | 'expand'; t: number; id: string; s: string };
+export type GuardEvent = { e: 'fold' | 'expand' | 'pass'; t: number; id: string; s: string };
 export interface ArchiveMeta {
   id: string;
   t: number;

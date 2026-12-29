@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { commandSignature, isTargetedSelection, showsSource } from '../src/core/text.ts';
 import { onCurrentBranch, type TranscriptLine } from '../src/core/transcript.ts';
-import { diffLines, findBase, splitJson } from '../src/folders/repeat.ts';
+import { compactJsonIndent, diffLines, findBase, listChanges, recentBases, splitJson } from '../src/folders/repeat.ts';
 import { HOOK_EVENTS, hookSettings, unwrapResult } from '../src/hooks/adapter.ts';
 import { archiveId } from '../src/store/paths.ts';
 import type { SessionEvent, ToolEvent } from '../src/store/store.ts';
@@ -120,7 +120,6 @@ test('repeat: asking for the full text shows it in full next time, and three tim
     const id = POINTER.exec(out(p.bash('a', report())))![1]!;
     p.store.appendGuard({ e: 'expand', t: Date.now(), id, s: 'repeat a' });
     if (i < 2) assert.equal(p.bash('a', report()), null, `after recall ${i + 1}`);
-    if (i < 2) p.store.appendGuard({ e: 'fold', t: Date.now(), id, s: 'repeat a' });
   }
   for (let i = 0; i < 3; i++) assert.equal(p.bash('a', report()), null);
 });
@@ -208,8 +207,15 @@ test('MCP: an answer that was asked for is not cut to a stub', (t) => {
   const p = project(t);
   const dump = `Code executed successfully: ${JSON.stringify(Array.from({ length: 110 }, (_, i) => ({ name: `Panel.${i}`, dims: [i, 1, 2] })), null, 2)}`;
   assert.ok(dump.length > 7000);
-  assert.equal(mcp(p, JSON.stringify({ result: dump })).updatedToolOutput, dump);
-  assert.equal(p.bash('python inspect.py', dump.replace('Code executed successfully: ', 'Read blend: hero.blend\n')), null);
+  const compact = mcp(p, JSON.stringify({ result: dump })).updatedToolOutput;
+  assert.equal(compact, compactJsonIndent(dump));
+  assert.deepEqual(JSON.parse(compact.slice('Code executed successfully: '.length)), JSON.parse(dump.slice('Code executed successfully: '.length)));
+  assert.equal(p.store.getArchive(archiveId(dump)), dump);
+  const shellDump = dump.replace('Code executed successfully: ', 'Read blend: hero.blend\n');
+  const repeated = out(p.bash('python inspect.py', shellDump));
+  assert.match(repeated, /repeat:.*changed lines/);
+  assert.equal(p.store.getArchive(archiveId(shellDump)), shellDump);
+  assert.equal(p.bash('python inspect.py', shellDump, { session_id: 'isolated' }), null, 'first shell report is not cut to a stub');
 });
 
 test('MCP: text next to a picture is shortened, the picture stays', (t) => {
@@ -261,10 +267,10 @@ test('a worktree of its own: no advice to use fl_exec, which runs in the main ch
   assert.match(fail({ session_id: 'b' }).additionalContext, /fl_exec/);
 });
 
-test('a recorded Blender session: every changed line stays readable, at half the size', (t: TestContext) => {
+test('a recorded Blender session: every new line stays readable and at least 80% of bytes are saved', (t: TestContext) => {
   const p = project(t);
   const { calls } = JSON.parse(readFileSync(new URL('../fixtures/blender-session.json', import.meta.url), 'utf8')) as { calls: { tool: string; input: any; text: string; structured?: boolean }[] };
-  const full = new Map<string, string>();
+  const seen = new Set<string>();
   let native = 0;
   let shown = 0;
   for (const c of calls) {
@@ -273,19 +279,75 @@ test('a recorded Blender session: every changed line stays readable, at half the
     const u = r?.updatedToolOutput;
     const text: string = u === undefined ? (c.structured ? c.text : res) : (u.stdout ?? u);
     native += Buffer.byteLength(res);
-    shown += u === undefined ? Buffer.byteLength(res) : Buffer.byteLength(text);
-    if (!text.startsWith('[FoldLens')) {
-      full.set(archiveId(text), text);
-      continue;
+    shown += (u === undefined ? Buffer.byteLength(res) : Buffer.byteLength(text)) + Buffer.byteLength(r?.additionalContext ?? '');
+    if (text.startsWith('[FoldLens')) {
+      const id = /repeat: /.test(text) ? /fl_[a-f0-9]{12}/.exec(text)![0] : assert.fail(text.slice(0, 200));
+      assert.equal(p.store.getArchive(id), c.text);
+      const additions = text.split('\n').filter((l) => l.startsWith('+ ')).map((l) => l.slice(2).trim());
+      const timely = (l: string): boolean => !/\d:\d\d|\d s$/.test(l);
+      for (const l of c.text.split('\n').filter(timely).map((l) => l.trim()).filter(Boolean)) assert.ok(seen.has(l) || additions.includes(l), l);
+      for (const l of additions) seen.add(l);
+    } else {
+      for (const l of text.split('\n')) seen.add(l.trim());
     }
-    // Whatever is shortened here is a repeat, and the full text is one call away.
-    const id = /repeat: /.test(text) ? /fl_[a-f0-9]{12}/.exec(text)![0] : assert.fail(text.slice(0, 200));
-    assert.equal(p.store.getArchive(id), c.text);
-    if (POINTER.test(text)) continue;
-    // Every line that no earlier full output had is spelled out.
-    const seen = new Set([...full.values()].flatMap((x) => x.split('\n')).map((l) => l.trimEnd()));
-    const timeless = (l: string): boolean => !/\d:\d\d|\d s$/.test(l);
-    for (const l of c.text.split('\n').filter(timeless)) assert.ok(seen.has(l.trimEnd()) || text.includes(`+ ${l.trimEnd()}`), l);
   }
-  assert.ok(shown < native * 0.52, `${shown} of ${native}`);
+  assert.ok(shown <= native * 0.20, `${shown} of ${native}`);
+});
+
+test('compact delta coordinates can reconstruct a changed report, including insertions and deletions', () => {
+  const before = Array.from({ length: 50 }, (_, i) => `Row ${i}: ${'x'.repeat(100)}`).join('\n');
+  const a = before.split('\n');
+  const b = [...a]; b.splice(3, 2, 'replacement'); b.splice(20, 0, 'inserted'); b.splice(38, 1);
+  const after = b.join('\n');
+  const event: ToolEvent = { e: 'tool', t: 0, n: 'mcp__tests__report', s: 'report', ok: true, raw: before.length, nat: before.length, out: before.length, v: 'v', src: 'fl_1' };
+  const delta = listChanges({ now: { text: after, id: 'fl_2', size: after.length, folded: false }, base: { event, back: 1 }, recall: 'read fl_2', compact: true }, before, after)!;
+  const result = [...a];
+  const hunks: { at: number; remove: number; add: string[] }[] = [];
+  for (const line of delta.split('\n')) {
+    const h = /^@@ old (\d+), remove (\d+); new (\d+)$/.exec(line);
+    if (h) hunks.push({ at: Number(h[1]) - 1, remove: Number(h[2]), add: [] });
+    else if (line.startsWith('+ ')) hunks.at(-1)!.add.push(line.slice(2));
+  }
+  for (const h of hunks.reverse()) result.splice(h.at, h.remove, ...h.add);
+  assert.deepEqual(result, b);
+});
+test('MCP deltas use the closest visible report, but do not cross compaction or another session', (t) => {
+  const p = project(t);
+  const wrap = (s: string) => JSON.stringify({result:s});
+  const a = report(), b = report({ 5: 'replacement B' }), c = report({ 5: 'replacement B', 6: 'replacement C' });
+  mcp(p, wrap(a));
+  const second = mcp(p, wrap(b)).updatedToolOutput;
+  assert.match(second, /repeat:/);
+  mcp(p, wrap('different body '.repeat(200)));
+  const third = mcp(p, wrap(c)).updatedToolOutput;
+  assert.match(third, /repeat:/);
+  assert.match(third, /replacement C/);
+  assert.doesNotMatch(third, /replacement B/);
+  p.send({ hook_event_name: 'SessionStart', source: 'compact' });
+  const after = mcp(p, wrap(c));
+  assert.doesNotMatch(after?.updatedToolOutput ?? c, /\[FoldLens/);
+  const other = mcp(p, wrap(c), 'mcp__blender__execute_blender_code', {session_id:'sess-2'});
+  assert.doesNotMatch(other?.updatedToolOutput ?? c, /\[FoldLens/);
+});
+
+
+test('a reconstructible delta is not eligible once its root leaves the context or branch', () => {
+  const event = (rid: string, t: number, over: Partial<ToolEvent>): ToolEvent => ({
+    e: 'tool', t, n: 'mcp__test__report', s: 'report', ok: true, raw: 100, nat: 100, out: 50, rid, ...over,
+  });
+  const root = event('root', 100, { v: 'view0', src: 'fl_0' });
+  const delta = event('delta', 200, { rv: 'view1', parent: 'root', src: 'fl_1' });
+  const chain = event('chain', 300, { rv: 'view2', parent: 'delta', src: 'fl_2' });
+  const all = [root, delta, chain];
+  assert.deepEqual(recentBases(all, {t: 400}, 3, () => true, true).map((b) => b.event.rid), ['chain', 'delta', 'root']);
+  assert.deepEqual(recentBases(all, {t: 400}, 2, () => true, true), []);
+  assert.deepEqual(recentBases(all, {t: 400}, 3, (e) => e.rid !== 'root', true), []);
+  assert.deepEqual(recentBases([root, {...delta, ag: 'other'}, chain], {t: 400}, 3, () => true, true).map((b) => b.event.rid), ['root']);
+});
+
+test('JSON indentation compaction preserves lexical numbers and quoted spaces', () => {
+  const raw = 'Code executed successfully: {\n  "large": 123456789012345678901,\n  "str": "  a   b  " ,\n  "fraction": -0.0005000\n}';
+  const expected = raw.replace(/^ +/gm, '');
+  assert.equal(compactJsonIndent(raw), expected);
+  assert.equal(compactJsonIndent('prefix {\n  not JSON\n}'), 'prefix {\n  not JSON\n}');
 });
