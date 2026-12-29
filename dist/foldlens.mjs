@@ -2546,7 +2546,7 @@ function recentBases(events, now, window, visible, allowDeltas) {
   };
   return recent.filter((b) => (b.event.v || allowDeltas) && valid(b, 7));
 }
-function repeatsWelcome(events, key) {
+function repeatPolicy(events, key) {
   let pending;
   let asked = 0;
   let grace = false;
@@ -2559,10 +2559,10 @@ function repeatsWelcome(events, key) {
       asked++;
       pending = void 0;
       grace = true;
-      if (asked >= 3) return false;
+      if (asked >= 3) return "off";
     }
   }
-  return !grace;
+  return grace ? "grace" : "allow";
 }
 function compactJsonIndent(text) {
   const at = text.search(/[\[{]/);
@@ -2656,7 +2656,8 @@ function listChanges(r, before, after, foldsOnly = false) {
   const { size } = r.now;
   const a = before.split("\n");
   const b = after.split("\n");
-  const edits = diffLines(a.map(withoutTimes), b.map(withoutTimes));
+  const normalise = r.preserveTimes ? (line2) => line2.trimEnd() : withoutTimes;
+  const edits = diffLines(a.map(normalise), b.map(normalise));
   if (!edits) return null;
   const hunks = [];
   const same = [];
@@ -3059,7 +3060,7 @@ function hookSettings(bundlePath2) {
 
 // src/hooks/handlers.ts
 var CTX_SAMPLE_EVERY = 20;
-var OWN_COMMAND = /foldlens(?:\.mjs)?["']?\s+(read|search|exec|batch|ledger|handoff|xray|checkpoint|doctor|bench)\b/;
+var OWN_COMMAND = /foldlens(?:\.mjs)?["']?\s+(read|search|exec|batch|ledger|handoff|xray|checkpoint|doctor|bench|blender-query)\b/;
 var BATCH_COMMAND = /^(?:node(?:\.exe)? )?(?:"[^"]*foldlens(?:\.mjs)?"|'[^']*foldlens(?:\.mjs)?'|[^\s"'|;&]*foldlens(?:\.mjs)?) batch\b/;
 var MCP_ERROR = /^Error\b[^\n]{0,80}:/;
 var VIEW_COMMAND = /^(?:cat|bat|head|tail|sed -n|less|nl|Get-Content|gc|type)\s/i;
@@ -3125,25 +3126,28 @@ function repeat(input, call, signature, command, own, folded, history, cfg, stor
   const agent = input.agentId ? shortHash(input.agentId) : void 0;
   const key = `repeat ${signature}`;
   const guards = store.guardEvents();
-  const welcome = repeatsWelcome(guards, key);
+  const policy = repeatPolicy(guards, key);
   const allowDeltas = call.kind === "mcp" || looksLikeData(now.text);
   const transcript = input.transcriptPath && !input.agentId ? parseJsonl(readTail(input.transcriptPath, 4 << 20)) : [];
+  const recordedUses = new Set(transcript.filter((l) => l.type === "assistant" && !l.isSidechain).flatMap(blocksOf).map((b) => b.id).filter(Boolean));
   const visibility = /* @__PURE__ */ new Map();
   const visible = (e) => {
-    if (!e.u || !input.transcriptPath || input.agentId) return true;
-    if (!visibility.has(e.u)) visibility.set(e.u, onCurrentBranch(transcript, e.u));
+    if (!input.transcriptPath || input.agentId) return true;
+    if (!e.u) return false;
+    if (!visibility.has(e.u)) visibility.set(e.u, recordedUses.has(e.u) && onCurrentBranch(transcript, e.u));
     return visibility.get(e.u);
   };
   const all = recentBases(history, { agent, t: Date.now() }, cfg.repeatWindow, visible, true);
   let selected;
   const compact = !now.folded && (call.kind === "mcp" && (call.unwrapped || now.size > 2700) && (call.text?.includes("\n") ?? false) || looksLikeData(now.text) && now.size > 4e3);
   const hint = recall(now.id).replace(/ --lines 1-120 \(or --grep TEXT\)$/, "").replace(/ lines=1-120 \(or fl_search\)$/, "");
-  if (welcome) {
+  if (policy !== "off") {
     for (const base of all) {
       if (base.event.src !== now.id || !base.event.rid) continue;
+      if (!now.folded && base.event.id && base.event.fd !== "repeat") continue;
       const text = samePointer({ now, base, recall: hint, compact: compact || smallExact });
       if (text !== null) {
-        selected = { text, base };
+        selected = { text, base, exact: true };
         break;
       }
     }
@@ -3155,7 +3159,13 @@ function repeat(input, call, signature, command, own, folded, history, cfg, stor
         if (!v || !base.event.rid || seen.has(v)) continue;
         seen.add(v);
         if (seen.size > 12) break;
-        const r = { now, base, recall: hint, compact: compact || !now.folded && base.event.n.startsWith("mcp__") && call.kind === "bash" };
+        const r = {
+          now,
+          base,
+          recall: hint,
+          compact: compact || !now.folded && base.event.n.startsWith("mcp__") && call.kind === "bash",
+          preserveTimes: call.kind === "mcp" || base.event.n.startsWith("mcp__") || looksLikeData(now.text)
+        };
         let candidate = null;
         if (now.folded && base.event.id && base.event.v) {
           const full = [base.event.src, now.id].map((id) => store.getArchive(id));
@@ -3163,18 +3173,18 @@ function repeat(input, call, signature, command, own, folded, history, cfg, stor
         }
         const before = candidate === null ? store.getView(v) : null;
         if (before !== null) candidate = listChanges(r, before, now.text, now.folded);
-        if (candidate !== null && (!selected || byteLen(candidate) < byteLen(selected.text))) selected = { text: candidate, base };
+        if (candidate !== null && (!selected || byteLen(candidate) < byteLen(selected.text))) selected = { text: candidate, base, exact: false };
       }
     }
-    if (selected) {
+    if (selected && policy === "grace") {
+      store.appendGuard({ e: "pass", t: Date.now(), id: now.id, s: key });
+    } else if (selected) {
       if (!now.folded) store.putArchive(call.text, { folder: "repeat", s: signature });
-      const reliable = !now.folded && (!selected.base.event.id || selected.base.event.fd === "repeat") && !/only times differ/.test(selected.text);
+      const reliable = !selected.exact && !now.folded && (!selected.base.event.id || selected.base.event.fd === "repeat") && !/only times differ/.test(selected.text);
       const reconstructed = reliable ? store.putView(now.text) : void 0;
       store.appendGuard({ e: "fold", t: Date.now(), id: now.id, s: key });
       return { src: now.id, ...reconstructed ? { reconstructed, parent: selected.base.event.rid } : {}, rid: randomUUID(), shown: { id: now.id, text: selected.text } };
     }
-  } else if (guards.filter((e) => e.s === key).at(-1)?.e === "expand") {
-    store.appendGuard({ e: "pass", t: Date.now(), id: now.id, s: key });
   }
   return { src: now.id, view: store.putView(now.text), rid: randomUUID() };
 }
@@ -4618,6 +4628,7 @@ Run heavy commands (tests, builds, headless renders) through FoldLens:
 - It keeps every error, folds the noise and returns the command's exit code.
 - No shell is involved: for pipes or \`&&\` use \`exec -- bash -c "..."\`. The limit is 10 minutes; for longer runs use \`exec --timeout 3600 -- ...\` as a background command.
 - If a result starts with \`[FoldLens fl_...]\`, get missing details with the \`read\` command shown there. Do not run the command again.
+- For Blender MCP, query named objects and only required fields; combine the requested edit and a verifier in one call. Print actual changed numbers plus pass/fail, use full scene inspection only when needed. For complex repeated queries, \`node ${DROPIN_FILE} blender-query\` prints the read-only helper.
 ${BLOCK_END}`;
 var HIGH_START = "<!-- foldlens-high:start -->";
 var HIGH_END = "<!-- foldlens-high:end -->";
@@ -4641,7 +4652,7 @@ EOF
 \`\`\`
 
   In PowerShell, pipe the JSON as a here-string instead: \`@'\`, the JSON, \`'@ | node ${DROPIN_FILE} batch\`, on lines of their own.
-- **One call per change.** With Blender or another MCP server that runs code, make the change, check it and print the numbers that decide in the same call.
+- **One call per change.** For Blender MCP, edit and verify named objects/fields in one call. Print a baseline, then changed values plus failed checks. Re-baseline after compaction or uncertainty; avoid repeat scene dumps.
 - **Verifier before iteration.** For visual, 3D or complex builds, first write one deterministic script that prints numbers (bounds, counts, error metrics, pass or fail). Change code against those numbers, not by trial and error.
 - **Dead ends.** Before a second retry of something that failed, run \`ledger check -- CMD\`. Record a failed approach with \`ledger add --note "why" -- CMD\` and do not repeat it.
 - **Handoff.** Before compaction or a new session, run \`handoff --goal "..." --verified "..." --next "..."\`. When continuing earlier work, read \`.foldlens/STATE.md\` first.
@@ -4751,6 +4762,7 @@ var HELP = `FoldLens ${VERSION}: quota X-Ray, output folding and loop breaker fo
            --high-mode   tell Claude how to save turns on Opus 5.6 at effort high
            --probe       add the fl-probe subagent for huge one-off inspections
   foldlens doctor                                 check Node, search, hook latency, config
+  foldlens blender-query                         print the read-only Blender Python query helper
   foldlens bench                                  offline benchmark
   foldlens purge [--older-than DAYS] [--dry-run]  delete this project's archive
   foldlens read ID [--lines A-B] [--grep TEXT]    show an archived output
@@ -4818,6 +4830,249 @@ ${CLAUDE_MD_SNIPPET}`);
       if (!values["dry-run"]) print(`
 Next: ${[`git add ${plan.files.join(" ")}`, 'git commit -m "Add FoldLens hooks"', "git push"].join(WINDOWS ? "\n      " : " && ")}
 New cloud sessions on this repo then load the hooks on their own.`);
+      return 0;
+    }
+    case "blender-query": {
+      if (rest.length) throw new Error("usage: foldlens blender-query (prints Python source, does not run Blender)");
+      if (false) throw new Error("helper is not bundled: run npm run build");
+      print(`"""Small, read-only Blender queries for MCP or Blender's Python console.
+
+Copy this file into a single execute_blender_code call when shared files are
+unavailable. Then print(foldlens_query_json(spec)). It never edits the scene,
+changes frames, imports assets, reads files, or runs code supplied in spec.
+"""
+import json
+import math
+
+import bpy
+
+MAX_NAMES = 64
+MAX_PAGE = 64
+
+def _vec(v):
+    return [float(x) for x in v]
+
+def _matrix(m):
+    return [_vec(row) for row in m]
+
+def _name(v):
+    return v.name if v is not None else None
+
+def _mesh_count(o, prop):
+    if o.type != "MESH":
+        raise ValueError("requires a mesh object")
+    return len(getattr(o.data, prop))
+
+def _typed_data(o, kind, prop):
+    if o.type != kind:
+        raise ValueError("requires a " + kind.lower() + " object")
+    return getattr(o.data, prop)
+
+def _bounds(o):
+    # Mesh/object-local bounding box transformed to current world coordinates.
+    from mathutils import Vector
+    if all(tuple(c) == (-1.0, -1.0, -1.0) for c in o.bound_box):
+        raise ValueError("bounding box unavailable")
+    corners = [o.matrix_world @ Vector(c) for c in o.bound_box]
+    return {"min": [min(c[i] for c in corners) for i in range(3)],
+            "max": [max(c[i] for c in corners) for i in range(3)]}
+
+OBJECT_FIELDS = {
+    "type": lambda o: o.type,
+    "location": lambda o: _vec(o.location),
+    "rotation_euler": lambda o: _vec(o.rotation_euler),
+    "rotation_quaternion": lambda o: _vec(o.rotation_quaternion),
+    "rotation_mode": lambda o: o.rotation_mode,
+    "scale": lambda o: _vec(o.scale),
+    "dimensions": lambda o: _vec(o.dimensions),
+    "matrix_world": lambda o: _matrix(o.matrix_world),
+    "bounds_world": _bounds,
+    "parent": lambda o: _name(o.parent),
+    "data": lambda o: _name(o.data),
+    "vertices": lambda o: _mesh_count(o, "vertices"),
+    "edges": lambda o: _mesh_count(o, "edges"),
+    "faces": lambda o: _mesh_count(o, "polygons"),
+    "materials": lambda o: [_name(s.material) for s in o.material_slots],
+    "modifiers": lambda o: [{"name": m.name, "type": m.type} for m in o.modifiers],
+    "hide_render": lambda o: bool(o.hide_render),
+    "visible": lambda o: bool(o.visible_get()),
+    "camera_lens": lambda o: float(_typed_data(o, "CAMERA", "lens")),
+    "light_energy": lambda o: float(_typed_data(o, "LIGHT", "energy")),
+    "action": lambda o: _name(o.animation_data.action) if o.animation_data else None,
+}
+SCENE_FIELDS = {
+    "name": lambda s: s.name,
+    "frame": lambda s: s.frame_current,
+    "frame_start": lambda s: s.frame_start,
+    "frame_end": lambda s: s.frame_end,
+    "camera": lambda s: _name(s.camera),
+    "objects_count": lambda s: len(s.objects),
+    "render_engine": lambda s: s.render.engine,
+    "resolution": lambda s: [s.render.resolution_x, s.render.resolution_y, s.render.resolution_percentage],
+    "fps": lambda s: s.render.fps / s.render.fps_base,
+}
+BONE_FIELDS = {
+    "location": lambda b: _vec(b.location),
+    "rotation_mode": lambda b: b.rotation_mode,
+    "rotation_euler": lambda b: _vec(b.rotation_euler),
+    "rotation_quaternion": lambda b: _vec(b.rotation_quaternion),
+    "scale": lambda b: _vec(b.scale),
+    "matrix": lambda b: _matrix(b.matrix),
+    "head": lambda b: _vec(b.head),
+    "tail": lambda b: _vec(b.tail),
+    "parent": lambda b: _name(b.parent),
+}
+MATERIAL_FIELDS = {
+    "base_color": "Base Color",
+    "roughness": "Roughness",
+    "metallic": "Metallic",
+    "ior": "IOR",
+    "alpha": "Alpha",
+}
+
+def _section(x, keys, name):
+    if not isinstance(x, dict):
+        raise ValueError(name + " must be an object")
+    if any(not isinstance(k, str) for k in x):
+        raise ValueError(name + " keys must be strings")
+    unknown = set(x) - keys
+    if unknown:
+        raise ValueError(name + ": unknown keys " + ", ".join(sorted(unknown)))
+    return x
+
+def _strings(value, name, maximum=MAX_NAMES):
+    if not isinstance(value, list) or not value or len(value) > maximum:
+        raise ValueError(name + " must contain 1-" + str(maximum) + " strings")
+    if any(not isinstance(x, str) or not x or len(x) > 256 for x in value):
+        raise ValueError(name + " contains an invalid name")
+    if len(set(value)) != len(value):
+        raise ValueError(name + " contains duplicate names")
+    return value
+
+def _fields(value, allowed, name):
+    fields = _strings(value, name, len(allowed))
+    unknown = set(fields) - set(allowed)
+    if unknown:
+        raise ValueError(name + ": unsupported fields " + ", ".join(sorted(unknown)))
+    return fields
+
+def _page(x, key, default, min_value, max_value):
+    value = x.get(key, default)
+    if type(value) is not int or not min_value <= value <= max_value:
+        raise ValueError(key + " is out of range")
+    return value
+
+def _safe_value(v):
+    # Do not silently turn infinities/NaNs into lossy JSON or JavaScript strings.
+    if isinstance(v, float) and not math.isfinite(v):
+        raise ValueError("non-finite number")
+    if isinstance(v, (list, tuple)):
+        return [_safe_value(x) for x in v]
+    if isinstance(v, dict):
+        return {k: _safe_value(x) for k, x in v.items()}
+    return v
+
+def _read(obj, fields, readers, kind, name, errors):
+    result = {}
+    for field in fields:
+        try:
+            result[field] = _safe_value(readers[field](obj))
+        except (AttributeError, KeyError, RuntimeError, TypeError, ValueError, ReferenceError) as exc:
+            errors.append({"kind": kind, "name": name, "field": field, "error": str(exc)})
+    return result
+
+def _material_input(material, field):
+    nodes = [n for n in material.node_tree.nodes if n.type == "BSDF_PRINCIPLED"] if material.use_nodes and material.node_tree else []
+    if len(nodes) != 1:
+        raise ValueError("expected exactly one Principled BSDF; found " + str(len(nodes)))
+    socket = nodes[0].inputs.get(MATERIAL_FIELDS[field])
+    if socket is None:
+        raise ValueError("socket unavailable in this Blender version")
+    if socket.is_linked:
+        raise ValueError("socket is linked; default value is not the effective value")
+    value = socket.default_value
+    return _vec(value) if hasattr(value, "__len__") else float(value)
+
+def foldlens_query(spec):
+    """Return only requested scene facts. Invalid requests raise ValueError;
+    missing names, incompatible data and unavailable fields appear in errors.
+    Object/bone transforms are current-frame values, not sampled animation.
+    """
+    spec = _section(spec, {"scene", "list_objects", "objects", "materials", "pose_bones"}, "query")
+    if not spec:
+        raise ValueError("query must request at least one section")
+    scene = bpy.context.scene
+    out, errors = {}, []
+    if "scene" in spec:
+        fields = _fields(spec["scene"], SCENE_FIELDS, "scene fields")
+        out["scene"] = _read(scene, fields, SCENE_FIELDS, "scene", scene.name, errors)
+    if "list_objects" in spec:
+        x = _section(spec["list_objects"], {"prefix", "type", "offset", "limit"}, "list_objects")
+        prefix, kind = x.get("prefix", ""), x.get("type")
+        if not isinstance(prefix, str) or len(prefix) > 256 or (kind is not None and not isinstance(kind, str)):
+            raise ValueError("invalid object filter")
+        offset, limit = _page(x, "offset", 0, 0, 10000000), _page(x, "limit", 20, 1, MAX_PAGE)
+        items = sorted((o for o in scene.objects if o.name.startswith(prefix) and (kind is None or o.type == kind)), key=lambda o: o.name)
+        page = items[offset:offset + limit]
+        out["list_objects"] = {
+            "total": len(items), "offset": offset,
+            "next_offset": offset + limit if offset + limit < len(items) else None,
+            "items": [{"name": o.name, "type": o.type} for o in page],
+        }
+    if "objects" in spec:
+        x = _section(spec["objects"], {"names", "fields", "items"}, "objects")
+        if "items" in x:
+            if "names" in x or "fields" in x:
+                raise ValueError("objects: use items OR names and fields")
+            if not isinstance(x["items"], dict):
+                raise ValueError("objects.items must map names to requested fields")
+            names = _strings(list(x["items"]), "object names")
+            requests = [(name, _fields(x["items"][name], OBJECT_FIELDS, "object fields")) for name in names]
+        else:
+            names = _strings(x.get("names"), "object names")
+            fields = _fields(x.get("fields"), OBJECT_FIELDS, "object fields")
+            requests = [(name, fields) for name in names]
+        out["objects"] = {}
+        for name, fields in requests:
+            o = scene.objects.get(name)
+            if o is None:
+                errors.append({"kind": "object", "name": name, "error": "not found in active scene"})
+            else:
+                out["objects"][name] = _read(o, fields, OBJECT_FIELDS, "object", name, errors)
+    if "materials" in spec:
+        x = _section(spec["materials"], {"names", "fields"}, "materials")
+        names, fields = _strings(x.get("names"), "material names"), _fields(x.get("fields"), MATERIAL_FIELDS, "material fields")
+        readers = {f: (lambda m, field=f: _material_input(m, field)) for f in fields}
+        out["materials"] = {}
+        for name in names:
+            material = bpy.data.materials.get(name)
+            if material is None:
+                errors.append({"kind": "material", "name": name, "error": "not found"})
+            else:
+                out["materials"][name] = _read(material, fields, readers, "material", name, errors)
+    if "pose_bones" in spec:
+        x = _section(spec["pose_bones"], {"armature", "names", "fields"}, "pose_bones")
+        armature = x.get("armature")
+        _strings([armature], "armature name", 1)
+        names, fields = _strings(x.get("names"), "bone names"), _fields(x.get("fields"), BONE_FIELDS, "bone fields")
+        out["pose_bones"] = {"armature": armature, "bones": {}}
+        obj = scene.objects.get(armature)
+        if obj is None or obj.type != "ARMATURE" or obj.pose is None:
+            errors.append({"kind": "armature", "name": armature, "error": "not found in active scene"})
+        else:
+            for name in names:
+                bone = obj.pose.bones.get(name)
+                if bone is None:
+                    errors.append({"kind": "pose_bone", "name": name, "error": "not found"})
+                else:
+                    out["pose_bones"]["bones"][name] = _read(bone, fields, BONE_FIELDS, "pose_bone", name, errors)
+    if errors:
+        out["errors"] = errors
+    return out
+
+def foldlens_query_json(spec):
+    return json.dumps(foldlens_query(spec), ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+`);
       return 0;
     }
     case "doctor": {

@@ -131,7 +131,7 @@ export function recentBases(events: SessionEvent[], now: { agent?: string | unde
 }
 
 /** Asking for full text grants exactly one unshortened result, and three recalls stop shortening. */
-export function repeatsWelcome(events: GuardEvent[], key: string): boolean {
+export function repeatPolicy(events: GuardEvent[], key: string): "allow" | "grace" | "off" {
   let pending: string | undefined;
   let asked = 0;
   let grace = false;
@@ -142,10 +142,10 @@ export function repeatsWelcome(events: GuardEvent[], key: string): boolean {
       asked++;
       pending = undefined;
       grace = true;
-      if (asked >= 3) return false;
+      if (asked >= 3) return "off";
     }
   }
-  return !grace;
+  return grace ? "grace" : "allow";
 }
 
 /** Remove only insignificant indentation from a validated JSON payload; retain line order,
@@ -248,6 +248,8 @@ export interface RepeatInput {
   base: Base;
   recall: string;
   compact?: boolean;
+  /** Structured results can contain meaningful durations and animation timestamps. */
+  preserveTimes?: boolean;
 }
 
 const place = (b: Base, what: string): string => `the ${what} of \`${truncate(b.event.s, 90).replaceAll('`', "'")}\` above, ${b.back} tool call${b.back === 1 ? '' : 's'} back`;
@@ -271,7 +273,8 @@ export function listChanges(r: RepeatInput, before: string, after: string, folds
   const { size } = r.now;
   const a = before.split('\n');
   const b = after.split('\n');
-  const edits = diffLines(a.map(withoutTimes), b.map(withoutTimes));
+  const normalise = r.preserveTimes ? (line: string) => line.trimEnd() : withoutTimes;
+  const edits = diffLines(a.map(normalise), b.map(normalise));
   if (!edits) return null;
   const hunks: string[] = [];
   const same: string[] = [];

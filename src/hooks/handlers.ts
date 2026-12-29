@@ -6,9 +6,9 @@ import { loadConfig, type Config } from '../core/config.ts';
 import { inside, uniformPath } from '../core/platform.ts';
 import { redact } from '../core/redact.ts';
 import { byteLen, cleanTerminal, commandSignature, errorHash, isSourceFile, looksFailed, sanitizeInline, shortHash, showsSource } from '../core/text.ts';
-import { contextTokens, onCurrentBranch, type TranscriptLine } from '../core/transcript.ts';
+import { blocksOf, contextTokens, onCurrentBranch, type TranscriptLine } from '../core/transcript.ts';
 import { foldAndArchive, FOLDERS, type FoldResult } from '../folders/index.ts';
-import { compactJsonIndent, listChanges, MAX_DIFF_BYTES, MAX_VIEW_BYTES, recentBases, repeatsWelcome, samePointer, splitJson, withoutHeaders, type View } from '../folders/repeat.ts';
+import { compactJsonIndent, listChanges, MAX_DIFF_BYTES, MAX_VIEW_BYTES, recentBases, repeatPolicy, samePointer, splitJson, withoutHeaders, type View } from '../folders/repeat.ts';
 import type { FolderName } from '../folders/types.ts';
 import { handoff, hasState } from '../handoff/index.ts';
 import { markFixed, recordFailure } from '../ledger/index.ts';
@@ -18,7 +18,7 @@ import { evaluate } from '../watchdog/index.ts';
 import { parseHookInput, renderHookOutput, type HookInput, type ToolCall } from './adapter.ts';
 
 const CTX_SAMPLE_EVERY = 20;
-const OWN_COMMAND = /foldlens(?:\.mjs)?["']?\s+(read|search|exec|batch|ledger|handoff|xray|checkpoint|doctor|bench)\b/;
+const OWN_COMMAND = /foldlens(?:\.mjs)?["']?\s+(read|search|exec|batch|ledger|handoff|xray|checkpoint|doctor|bench|blender-query)\b/;
 const BATCH_COMMAND = /^(?:node(?:\.exe)? )?(?:"[^"]*foldlens(?:\.mjs)?"|'[^']*foldlens(?:\.mjs)?'|[^\s"'|;&]*foldlens(?:\.mjs)?) batch\b/;
 /** Many MCP servers, blender-mcp among them, report a failure as an ordinary result. */
 const MCP_ERROR = /^Error\b[^\n]{0,80}:/;
@@ -118,26 +118,31 @@ function repeat(input: HookInput, call: ToolCall, signature: string, command: st
   const agent = input.agentId ? shortHash(input.agentId) : undefined;
   const key = `repeat ${signature}`;
   const guards = store.guardEvents();
-  const welcome = repeatsWelcome(guards, key);
+  const policy = repeatPolicy(guards, key);
   // Chained deltas are useful for multi-purpose MCP tools and structured shell data.
   const allowDeltas = call.kind === 'mcp' || looksLikeData(now.text);
   const transcript = input.transcriptPath && !input.agentId ? parseJsonl<TranscriptLine>(readTail(input.transcriptPath, 4 << 20)) : [];
+  // With a transcript available, an unlocatable prior call is not a dependable reference.
+  const recordedUses = new Set(transcript.filter((l) => l.type === 'assistant' && !l.isSidechain).flatMap(blocksOf).map((b) => b.id).filter(Boolean));
   const visibility = new Map<string, boolean>();
   const visible = (e: ToolEvent): boolean => {
-    if (!e.u || !input.transcriptPath || input.agentId) return true;
-    if (!visibility.has(e.u)) visibility.set(e.u, onCurrentBranch(transcript, e.u));
+    if (!input.transcriptPath || input.agentId) return true;
+    if (!e.u) return false;
+    if (!visibility.has(e.u)) visibility.set(e.u, recordedUses.has(e.u) && onCurrentBranch(transcript, e.u));
     return visibility.get(e.u)!;
   };
   const all = recentBases(history, { agent, t: Date.now() }, cfg.repeatWindow, visible, true);
-  let selected: { text: string; base: (typeof all)[number] } | undefined;
+  let selected: { text: string; base: (typeof all)[number]; exact: boolean } | undefined;
   const compact = !now.folded && (call.kind === 'mcp' && (call.unwrapped || now.size > 2700) && (call.text?.includes('\n') ?? false) || looksLikeData(now.text) && now.size > 4000);
   const hint = recall(now.id).replace(/ --lines 1-120 \(or --grep TEXT\)$/, '').replace(/ lines=1-120 \(or fl_search\)$/, '');
-  if (welcome) {
+  if (policy !== "off") {
     // A pointer to a previous delta is safe only if its dependency chain is still visible.
     for (const base of all) {
       if (base.event.src !== now.id || !base.event.rid) continue;
+      // The same archive ID does not mean an earlier lossy fold exposed the full result.
+      if (!now.folded && base.event.id && base.event.fd !== 'repeat') continue;
       const text = samePointer({ now, base, recall: hint, compact: compact || smallExact });
-      if (text !== null) { selected = { text, base }; break; }
+      if (text !== null) { selected = { text, base, exact: true }; break; }
     }
     if (!selected && !smallExact && !/\bgit (?:diff|show|log|stash)\b/.test(command ?? '') && !/^diff --git /m.test(now.text)) {
       const bases = all.filter((b) => b.event.v || allowDeltas || b.event.n.startsWith('mcp__'));
@@ -147,7 +152,10 @@ function repeat(input: HookInput, call: ToolCall, signature: string, command: st
         if (!v || !base.event.rid || seen.has(v)) continue;
         seen.add(v);
         if (seen.size > 12) break;
-        const r = { now, base, recall: hint, compact: compact || (!now.folded && base.event.n.startsWith('mcp__') && call.kind === 'bash') };
+        const r = { now, base, recall: hint,
+          compact: compact || (!now.folded && base.event.n.startsWith('mcp__') && call.kind === 'bash'),
+          preserveTimes: call.kind === 'mcp' || base.event.n.startsWith('mcp__') || looksLikeData(now.text),
+        };
         let candidate: string | null = null;
         if (now.folded && base.event.id && base.event.v) {
           const full = [base.event.src!, now.id].map((id) => store.getArchive(id));
@@ -155,20 +163,22 @@ function repeat(input: HookInput, call: ToolCall, signature: string, command: st
         }
         const before = candidate === null ? store.getView(v) : null;
         if (before !== null) candidate = listChanges(r, before, now.text, now.folded);
-        if (candidate !== null && (!selected || byteLen(candidate) < byteLen(selected.text))) selected = { text: candidate, base };
+        if (candidate !== null && (!selected || byteLen(candidate) < byteLen(selected.text))) selected = { text: candidate, base, exact: false };
       }
     }
-    if (selected) {
+    if (selected && policy === "grace") {
+      // A different result is not a repeat; only consume grace when we would shorten.
+      store.appendGuard({ e: 'pass', t: Date.now(), id: now.id, s: key });
+    } else if (selected) {
       if (!now.folded) store.putArchive(call.text!, { folder: 'repeat', s: signature });
-      const reliable = !now.folded && (!selected.base.event.id || selected.base.event.fd === 'repeat') && !/only times differ/.test(selected.text);
+      // An identical pointer does not introduce a new dependency. Keep referring to
+      // the underlying full view or actual delta, never a chain of identical pointers.
+      const reliable = !selected.exact && !now.folded && (!selected.base.event.id || selected.base.event.fd === 'repeat') && !/only times differ/.test(selected.text);
       const reconstructed = reliable ? store.putView(now.text) : undefined;
       store.appendGuard({ e: 'fold', t: Date.now(), id: now.id, s: key });
       // Track the actual base so a future pointer cannot outlive its dependency.
       return { src: now.id, ...(reconstructed ? { reconstructed, parent: selected.base.event.rid! } : {}), rid: randomUUID(), shown: { id: now.id, text: selected.text } };
     }
-  } else if (guards.filter((e) => e.s === key).at(-1)?.e === 'expand') {
-    // Consumes the one-call grace flag; the three-recall stop remains in effect.
-    store.appendGuard({ e: 'pass', t: Date.now(), id: now.id, s: key });
   }
   return { src: now.id, view: store.putView(now.text), rid: randomUUID() };
 }

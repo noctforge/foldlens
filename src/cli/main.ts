@@ -25,6 +25,8 @@ import { execFolded } from './exec.ts';
 import { CLAUDE_MD_SNIPPET, initCloud } from './init-cloud.ts';
 import { readArchive, searchArchives } from './recall.ts';
 
+declare const __FOLDLENS_BLENDER_QUERY__: string;
+
 const HELP = `FoldLens ${VERSION}: quota X-Ray, output folding and loop breaker for Claude Code
 
   foldlens xray [path] [--json|--md] [--sample]   where the quota went; --turns audits the turns
@@ -37,6 +39,7 @@ const HELP = `FoldLens ${VERSION}: quota X-Ray, output folding and loop breaker 
            --high-mode   tell Claude how to save turns on Opus 5.6 at effort high
            --probe       add the fl-probe subagent for huge one-off inspections
   foldlens doctor                                 check Node, search, hook latency, config
+  foldlens blender-query                         print the read-only Blender Python query helper
   foldlens bench                                  offline benchmark
   foldlens purge [--older-than DAYS] [--dry-run]  delete this project's archive
   foldlens read ID [--lines A-B] [--grep TEXT]    show an archived output
@@ -104,6 +107,12 @@ async function main(argv: string[]): Promise<number> {
       for (const w of plan.warnings) print(`  WARNING: ${w}`);
       if (!values['claude-md'] && !values['high-mode']) print(`\nOptional: add this to CLAUDE.md so that Claude uses exec for heavy commands (or run again with --claude-md):\n\n${CLAUDE_MD_SNIPPET}`);
       if (!values['dry-run']) print(`\nNext: ${[`git add ${plan.files.join(' ')}`, 'git commit -m "Add FoldLens hooks"', 'git push'].join(WINDOWS ? '\n      ' : ' && ')}\nNew cloud sessions on this repo then load the hooks on their own.`);
+      return 0;
+    }
+    case 'blender-query': {
+      if (rest.length) throw new Error('usage: foldlens blender-query (prints Python source, does not run Blender)');
+      if (typeof __FOLDLENS_BLENDER_QUERY__ !== 'string') throw new Error('helper is not bundled: run npm run build');
+      print(__FOLDLENS_BLENDER_QUERY__);
       return 0;
     }
     case 'doctor': {

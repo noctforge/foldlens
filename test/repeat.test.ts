@@ -370,3 +370,58 @@ test('short wrapped MCP errors may use exact pointers, but a changed error is ne
   const disabled = mcp(p, wrap(text))?.updatedToolOutput;
   assert.ok(disabled === undefined || disabled === text);
 });
+
+test('identical pointers remain anchored to real output across a long loop', (t) => {
+  const p = project(t);
+  const raw = report();
+  p.bash('same report', raw);
+  for (let i = 0; i < 25; i++) {
+    const output = out(p.bash('same report', raw));
+    assert.match(output, POINTER, 'no pointer-to-pointer depth reset');
+    assert.match(output, /identical to the output/);
+  }
+  const evs = p.store.events('sess-1').filter((e) => e.e === 'tool');
+  assert.equal(evs.filter((e) => e.v).length, 1);
+  assert.equal(evs.filter((e) => e.rv).length, 0, 'identical pointers are not new bases');
+});
+
+test('a recall grace is reserved for the next actual repeat, not a different result', (t) => {
+  const p = project(t);
+  const a = report();
+  const b = Array.from({length: 50}, (_, i) => `Completely different data ${i} ${'q'.repeat(30)}`).join('\n');
+  p.bash('mixed report', a);
+  const id = POINTER.exec(out(p.bash('mixed report', a)))![1]!;
+  p.store.appendGuard({e:'expand', t: Date.now(), id, s:'repeat mixed report'});
+  assert.equal(p.bash('mixed report', b), null);
+  assert.equal(p.bash('mixed report', a), null, 'grace must not be consumed by unrelated report');
+  assert.match(out(p.bash('mixed report', a)), POINTER);
+});
+
+test('scene data retains changed timing values, rather than treating them as log noise', (t) => {
+  const p = project(t);
+  const payload = (n: string) => JSON.stringify({result: report() + '\nAnimation clip duration: ' + n + ' seconds'});
+  mcp(p, payload('0.75'));
+  const changed = mcp(p, payload('1.25')).updatedToolOutput;
+  assert.match(changed, /\+ Animation clip duration: 1\.25 seconds/);
+  assert.doesNotMatch(changed, /only times differ/);
+});
+
+test('unverified transcript anchors are not reused', (t) => {
+  const p = project(t);
+  const transcript_path = join(p.dir, 'unknown-anchor.jsonl');
+  writeFileSync(transcript_path, '');
+  const reportText = report();
+  assert.equal(p.bash('a', reportText, {transcript_path, tool_use_id:'old'}), null);
+  assert.equal(p.bash('a', reportText, {transcript_path, tool_use_id:'new'}), null);
+});
+
+test('a formerly folded report cannot stand in for a later full view', (t) => {
+  const p = project(t);
+  const raw = JSON.stringify(Array.from({length:300}, (_,i) => ({id:i,name:`asset-${i}`,material:'metal',components:[i,2,3,4,5]})), null, 2);
+  const wrap = (s: string) => JSON.stringify({result:s});
+  const first = mcp(p, wrap(raw));
+  assert.match(first.updatedToolOutput, /^\[FoldLens /, 'first output was a lossy general fold');
+  writeFileSync(join(p.dir, 'foldlens.config.json'), '{"thresholdBytes":100000}');
+  const second = mcp(p, wrap(raw))?.updatedToolOutput;
+  assert.ok(!second || !/repeat: identical/.test(second), 'must not refer to the prior lossy summary as the full report');
+});

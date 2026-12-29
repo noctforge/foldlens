@@ -256,6 +256,30 @@ Your replies, Claude's own output and the fixed system prompt cost the same as b
 
 Folding takes a few milliseconds on typical output; the hook adds about 50ms per tool call, nearly all of it Node starting up.
 
+### Blender: avoid the dump in the first place
+
+For direct Blender work, do not use compression as a reason to dump everything. Query the named objects and fields you need, combine an edit with its verifier, and report observed values and all failed checks. Ordinary one-property queries can be a single line of bpy. For larger targeted read-only requests, the optional [Blender query helper](skills/foldlens/blender_query.py) supports paged object discovery, selected transforms/mesh counts/props, current-frame pose bones, scene facts and unlinked Principled material inputs. Missing or incompatible names/fields are explicit errors, not missing data.
+
+The installed plugin includes the Python helper; the standalone bundle prints the identical source with:
+
+```bash
+node .claude/hooks/foldlens/foldlens.mjs blender-query
+```
+
+This command does not run Blender. Use the helper on the authorized Blender host (via the existing MCP code tool or a shared file). For a simple query, send only the few bpy lines rather than transmitting the entire helper every time. Example after loading the helper in Blender:
+
+```python
+print(foldlens_query_json({
+    "scene": ["frame", "camera"],
+    "objects": {"items": {"Cam": ["camera_lens"], "Hull": ["dimensions", "vertices"]}},
+    "materials": {"names": ["HullPaint"], "fields": ["roughness"]}
+}))
+```
+
+**Separate headless Blender workflow measurement** (`npm run test:blender`, Blender must be installed and on PATH): real Blender 4.3.2, seven edits to the same scripted scene, ten invariants verified after every edit. Original full report + inspect outputs: 59,302 B. Targeted queries with all selected values: 5,654 B (90.47% less). One initial baseline followed by verified change reports: 748 B (98.74% less); the test reconstructs every decision-relevant value from those reports and independently checks that queries do not mutate the scene. This last profile returns fewer, goal-specific facts than the broad reports; it is **not** 98.74% on the original 31-call benchmark, nor proof of model-token or subscription savings. The test counts Python report payloads, not the MCP transport or model input. Fourteen broad report/inspect calls could be replaced by seven edit-and-verify calls; actual agent choices are not measured.
+
+The original 31-call fixture remains unchanged. With the strengthened repeat guards and strict structured-data time comparisons, a live Bash run retains 100% of new/changed lines at 18,372 B (82.15% below 102,926 B).
+
 ## Commands
 
 | | |
@@ -266,6 +290,7 @@ Folding takes a few milliseconds on typical output; the hook adds about 50ms per
 | `foldlens handoff` | write `.foldlens/STATE.md`; `--goal`, `--verified`, `--next`, `--new` |
 | `foldlens init-cloud` | add the hooks to this repo; `--claude-md`, `--high-mode`, `--probe`, `--dry-run` |
 | `foldlens doctor` | check Node, search, latency, config |
+| `foldlens blender-query` | print the read-only Blender Python query helper |
 | `foldlens exec -- npm test` | run a command and fold its output, failures included |
 | `foldlens read ID`, `foldlens search TEXT` | recall archived output |
 | `foldlens purge` | delete this project's archive; `--older-than 7`, `--dry-run` |

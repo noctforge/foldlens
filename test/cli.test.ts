@@ -326,3 +326,13 @@ test('CLI: xray sample and fixture, bench, purge, help, unknown command', (t) =>
   assert.equal(s.run(['nope']).status, 1);
   assert.equal(s.run([]).status, 0);
 });
+
+
+test('blender-query is bundled and emits the exact source without running Blender', (t) => {
+  const s = sandbox(t);
+  const result = s.run(['blender-query']);
+  assert.equal(result.status, 0);
+  const expected = readFileSync(new URL('../skills/foldlens/blender_query.py', import.meta.url), 'utf8');
+  assert.equal(result.stdout.replace(/\r\n/g, '\n'), expected.replace(/\r\n/g, '\n'));
+  assert.notEqual(s.run(['blender-query', '--arbitrary']).status, 0);
+});

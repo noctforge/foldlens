@@ -76,6 +76,7 @@ Run heavy commands (tests, builds, headless renders) through FoldLens:
 - It keeps every error, folds the noise and returns the command's exit code.
 - No shell is involved: for pipes or \`&&\` use \`exec -- bash -c "..."\`. The limit is 10 minutes; for longer runs use \`exec --timeout 3600 -- ...\` as a background command.
 - If a result starts with \`[FoldLens fl_...]\`, get missing details with the \`read\` command shown there. Do not run the command again.
+- For Blender MCP, query named objects and only required fields; combine the requested edit and a verifier in one call. Print actual changed numbers plus pass/fail, use full scene inspection only when needed. For complex repeated queries, \`node ${DROPIN_FILE} blender-query\` prints the read-only helper.
 ${BLOCK_END}`;
 
 const HIGH_START = '<!-- foldlens-high:start -->';
@@ -102,7 +103,7 @@ EOF
 \`\`\`
 
   In PowerShell, pipe the JSON as a here-string instead: \`@'\`, the JSON, \`'@ | node ${DROPIN_FILE} batch\`, on lines of their own.
-- **One call per change.** With Blender or another MCP server that runs code, make the change, check it and print the numbers that decide in the same call.
+- **One call per change.** For Blender MCP, edit and verify named objects/fields in one call. Print a baseline, then changed values plus failed checks. Re-baseline after compaction or uncertainty; avoid repeat scene dumps.
 - **Verifier before iteration.** For visual, 3D or complex builds, first write one deterministic script that prints numbers (bounds, counts, error metrics, pass or fail). Change code against those numbers, not by trial and error.
 - **Dead ends.** Before a second retry of something that failed, run \`ledger check -- CMD\`. Record a failed approach with \`ledger add --note "why" -- CMD\` and do not repeat it.
 - **Handoff.** Before compaction or a new session, run \`handoff --goal "..." --verified "..." --next "..."\`. When continuing earlier work, read \`.foldlens/STATE.md\` first.
