@@ -351,3 +351,22 @@ test('JSON indentation compaction preserves lexical numbers and quoted spaces', 
   assert.equal(compactJsonIndent(raw), expected);
   assert.equal(compactJsonIndent('prefix {\n  not JSON\n}'), 'prefix {\n  not JSON\n}');
 });
+
+
+test('short wrapped MCP errors may use exact pointers, but a changed error is never hidden', (t) => {
+  const p = project(t);
+  const text = 'Error executing code: missing material; ' + 'traceback line with details. '.repeat(20);
+  const wrap = (s: string) => JSON.stringify({result:s});
+  mcp(p, wrap(text));
+  const same = mcp(p, wrap(text)).updatedToolOutput;
+  assert.match(same, /repeat: identical/);
+  assert.match(same, /Error executing code: missing material/);
+  assert.equal(p.store.getArchive(archiveId(text)), text);
+  const revised = text.replace('missing material', 'missing mesh');
+  const r = mcp(p, wrap(revised))?.updatedToolOutput;
+  assert.ok(r === undefined || r === revised, 'no approximate delta below general repeat minimum');
+  const cfg = join(p.dir, 'foldlens.config.json');
+  writeFileSync(cfg, '{"repeatExactMcpMinBytes":0}');
+  const disabled = mcp(p, wrap(text))?.updatedToolOutput;
+  assert.ok(disabled === undefined || disabled === text);
+});

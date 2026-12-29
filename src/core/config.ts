@@ -13,8 +13,10 @@ export interface Config {
   expandRateLimit: number;
   /** Folds of one signature needed before the expand rate means anything. */
   expandMinFolds: number;
-  /** Results at least this large are compared with earlier ones, so that a repeat costs only its changes. */
+  /** General repeat and approximate-delta threshold. */
   repeatMinBytes: number;
+  /** Minimum size for exact-only repeats of unwrapped MCP text. 0 disables the small-result optimization. */
+  repeatExactMcpMinBytes: number;
   /** How many tool calls back the earlier result may be. 0 turns the comparison off. */
   repeatWindow: number;
   loopThreshold: number;
@@ -39,6 +41,7 @@ export const DEFAULTS: Readonly<Config> = Object.freeze({
   expandRateLimit: 0.35,
   expandMinFolds: 3,
   repeatMinBytes: 1024,
+  repeatExactMcpMinBytes: 512,
   repeatWindow: 60,
   loopThreshold: 3,
   loopWindow: 20,
@@ -61,6 +64,7 @@ const RANGES: Record<keyof Config, [number, number]> = {
   expandRateLimit: [0, 1],
   expandMinFolds: [1, 1000],
   repeatMinBytes: [1024, 1e8],
+  repeatExactMcpMinBytes: [0, 1e8],
   repeatWindow: [0, 200],
   loopThreshold: [2, 100],
   loopWindow: [2, 200],

@@ -1974,6 +1974,7 @@ var DEFAULTS = Object.freeze({
   expandRateLimit: 0.35,
   expandMinFolds: 3,
   repeatMinBytes: 1024,
+  repeatExactMcpMinBytes: 512,
   repeatWindow: 60,
   loopThreshold: 3,
   loopWindow: 20,
@@ -1994,6 +1995,7 @@ var RANGES = {
   expandRateLimit: [0, 1],
   expandMinFolds: [1, 1e3],
   repeatMinBytes: [1024, 1e8],
+  repeatExactMcpMinBytes: [0, 1e8],
   repeatWindow: [0, 200],
   loopThreshold: [2, 100],
   loopWindow: [2, 200],
@@ -2648,7 +2650,7 @@ function samePointer(r) {
   const { size } = r.now;
   const lines = r.now.text.split("\n");
   const text = r.compact ? [`${FOLD_MARK}${r.now.id}] repeat: identical to ${r.base.event.v ? "output" : "result"} ${r.base.back} calls back. Read: ${r.recall}`, ...status(lines), ...stillThere(lines, false)].join("\n") : [`${FOLD_MARK}${r.now.id}] repeat: identical to ${place(r.base, r.base.event.v ? "output" : "result")} (${fmtBytes(size)}). Full text: ${r.recall}`, ...status(lines), ...stillThere(lines, true)].join("\n");
-  return size - byteLen(text) >= MIN_SAVED_BYTES ? text : null;
+  return size - byteLen(text) >= (r.compact ? 128 : MIN_SAVED_BYTES) ? text : null;
 }
 function listChanges(r, before, after, foldsOnly = false) {
   const { size } = r.now;
@@ -3117,7 +3119,9 @@ function viewOf(call, command, own, folded, store) {
 function repeat(input, call, signature, command, own, folded, history, cfg, store, recall) {
   if (cfg.repeatWindow === 0) return {};
   const now = viewOf(call, command, own, folded, store);
-  if (!now || !now.folded && now.size < cfg.repeatMinBytes) return {};
+  if (!now) return {};
+  const smallExact = !now.folded && call.kind === "mcp" && call.unwrapped && cfg.repeatExactMcpMinBytes > 0 && now.size >= cfg.repeatExactMcpMinBytes && now.size < cfg.repeatMinBytes;
+  if (!now.folded && now.size < cfg.repeatMinBytes && !smallExact) return {};
   const agent = input.agentId ? shortHash(input.agentId) : void 0;
   const key = `repeat ${signature}`;
   const guards = store.guardEvents();
@@ -3137,13 +3141,13 @@ function repeat(input, call, signature, command, own, folded, history, cfg, stor
   if (welcome) {
     for (const base of all) {
       if (base.event.src !== now.id || !base.event.rid) continue;
-      const text = samePointer({ now, base, recall: hint, compact });
+      const text = samePointer({ now, base, recall: hint, compact: compact || smallExact });
       if (text !== null) {
         selected = { text, base };
         break;
       }
     }
-    if (!selected && !/\bgit (?:diff|show|log|stash)\b/.test(command ?? "") && !/^diff --git /m.test(now.text)) {
+    if (!selected && !smallExact && !/\bgit (?:diff|show|log|stash)\b/.test(command ?? "") && !/^diff --git /m.test(now.text)) {
       const bases = all.filter((b) => b.event.v || allowDeltas || b.event.n.startsWith("mcp__"));
       const seen = /* @__PURE__ */ new Set();
       for (const base of bases) {
@@ -3151,7 +3155,7 @@ function repeat(input, call, signature, command, own, folded, history, cfg, stor
         if (!v || !base.event.rid || seen.has(v)) continue;
         seen.add(v);
         if (seen.size > 12) break;
-        const r = { now, base, recall: hint, compact };
+        const r = { now, base, recall: hint, compact: compact || !now.folded && base.event.n.startsWith("mcp__") && call.kind === "bash" };
         let candidate = null;
         if (now.folded && base.event.id && base.event.v) {
           const full = [base.event.src, now.id].map((id) => store.getArchive(id));

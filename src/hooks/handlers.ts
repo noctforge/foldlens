@@ -109,7 +109,12 @@ function viewOf(call: ToolCall, command: string | undefined, own: string | undef
 function repeat(input: HookInput, call: ToolCall, signature: string, command: string | undefined, own: string | undefined, folded: FoldResult | null, history: SessionEvent[], cfg: Config, store: Store, recall: (id: string) => string): Repeat {
   if (cfg.repeatWindow === 0) return {};
   const now = viewOf(call, command, own, folded, store);
-  if (!now || (!now.folded && now.size < cfg.repeatMinBytes)) return {};
+  if (!now) return {};
+  // A short structured response can still pay off as an exact pointer. Never use
+  // approximate deltas below the normal threshold, with a separately configured exact-MCP minimum.
+  const smallExact = !now.folded && call.kind === 'mcp' && call.unwrapped
+    && cfg.repeatExactMcpMinBytes > 0 && now.size >= cfg.repeatExactMcpMinBytes && now.size < cfg.repeatMinBytes;
+  if (!now.folded && now.size < cfg.repeatMinBytes && !smallExact) return {};
   const agent = input.agentId ? shortHash(input.agentId) : undefined;
   const key = `repeat ${signature}`;
   const guards = store.guardEvents();
@@ -131,10 +136,10 @@ function repeat(input: HookInput, call: ToolCall, signature: string, command: st
     // A pointer to a previous delta is safe only if its dependency chain is still visible.
     for (const base of all) {
       if (base.event.src !== now.id || !base.event.rid) continue;
-      const text = samePointer({ now, base, recall: hint, compact });
+      const text = samePointer({ now, base, recall: hint, compact: compact || smallExact });
       if (text !== null) { selected = { text, base }; break; }
     }
-    if (!selected && !/\bgit (?:diff|show|log|stash)\b/.test(command ?? '') && !/^diff --git /m.test(now.text)) {
+    if (!selected && !smallExact && !/\bgit (?:diff|show|log|stash)\b/.test(command ?? '') && !/^diff --git /m.test(now.text)) {
       const bases = all.filter((b) => b.event.v || allowDeltas || b.event.n.startsWith('mcp__'));
       const seen = new Set<string>();
       for (const base of bases) {
@@ -142,7 +147,7 @@ function repeat(input: HookInput, call: ToolCall, signature: string, command: st
         if (!v || !base.event.rid || seen.has(v)) continue;
         seen.add(v);
         if (seen.size > 12) break;
-        const r = { now, base, recall: hint, compact };
+        const r = { now, base, recall: hint, compact: compact || (!now.folded && base.event.n.startsWith('mcp__') && call.kind === 'bash') };
         let candidate: string | null = null;
         if (now.folded && base.event.id && base.event.v) {
           const full = [base.event.src!, now.id].map((id) => store.getArchive(id));

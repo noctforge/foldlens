@@ -53,6 +53,7 @@ A long Blender session asks the same questions again and again: build, inspect, 
 - **Folded outputs are compared in full**, from the archive, not fold against fold.
 - **Excluded:** source code, explicit ranges, failed calls (they cannot be replaced), changes within diffs, and text with a secret in it, because a changed secret would be masked on both sides.
 - **Backs off.** After a recall the next repeat is sent in full; after three recalls the command is no longer shortened.
+- **Short wrapped MCP responses:** exact matches only from 512 B up to the general repeat threshold, with at least 128 B saved; retain the error-like summary and archive before replacement. Set `repeatExactMcpMinBytes: 0` to disable this path. A short changed response is not shortened.
 - **One long line of JSON is split at its commas first**, by a scanner and not by `JSON.parse`, which would rewrite long numbers. In validated pretty-printed JSON from an MCP wrapper, insignificant line indentation may be removed; all strings, number spellings, values, and line order remain intact, and the original is archived before replacement.
 - **`{"result": "…"}` is unwrapped** even where nothing else applies: the same text without the escapes.
 - **Below 16KB, no head-and-tail fold for MCP text and for JSON dumps from the shell.** v0.2.1 cut a 7KB answer of blender-mcp to 385 bytes that said nothing. Such an answer is what Claude asked for. Cost: the first one stays in context.

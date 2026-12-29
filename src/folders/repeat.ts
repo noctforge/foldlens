@@ -260,7 +260,7 @@ export function samePointer(r: RepeatInput): string | null {
   const text = r.compact
     ? [`${FOLD_MARK}${r.now.id}] repeat: identical to ${r.base.event.v ? 'output' : 'result'} ${r.base.back} calls back. Read: ${r.recall}`, ...status(lines), ...stillThere(lines, false)].join('\n')
     : [`${FOLD_MARK}${r.now.id}] repeat: identical to ${place(r.base, r.base.event.v ? 'output' : 'result')} (${fmtBytes(size)}). Full text: ${r.recall}`, ...status(lines), ...stillThere(lines, true)].join('\n');
-  return size - byteLen(text) >= MIN_SAVED_BYTES ? text : null;
+  return size - byteLen(text) >= (r.compact ? 128 : MIN_SAVED_BYTES) ? text : null;
 }
 
 /**
